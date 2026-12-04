@@ -60,6 +60,9 @@ try {
   await assert.rejects(events.saveEvent(actualCity, baseEvent), /management scope/)
   await assert.rejects(events.saveEvent(actualInstructor, { ...baseEvent, scopeDojoId: dojos[0]!.id }), /management scope/)
   assert.equal((await events.listEvents(actualCity)).canCreate, true)
+  assert.equal((await events.listEvents(actualDojo)).events.find(event => event.id === ownDojoEvent!.id)!.canDelete, true)
+  assert.equal((await events.getEventDetail(actualDojo, ownDojoEvent!.id)).canDelete, true)
+  assert.equal((await events.listEvents(actualDojo)).events.find(event => event.id === camp!.id)!.canDelete, false)
   await events.deleteEvent(actualDojo, ownDojoEvent!.id)
   for (const role of ['country_head', 'district_head', 'zone_head'] as const) {
     const [head] = await db.insert(tables.users).values({ organizationId: org!.id, name: role, role, email: `${role}@collections.example.test`, passwordHash: 'test-only' }).returning()
@@ -114,6 +117,10 @@ try {
   assert.equal((await service.studentCollectionData(actualDojo, students[0]!.id)).bookings.find(row => row.id === booking!.id)!.outstanding, 30000)
   await assert.rejects(events.createEventBooking(actualDojo, camp!.id, { ...bookingBody, requestKey: randomUUID(), studentId: students[1]!.id }), /outside your access/)
   await assert.rejects(events.deleteEvent(actualCity, camp!.id), /history/)
+  const openCamp = (await events.listEvents(actualCity)).events.find(event => event.id === camp!.id)!
+  assert.equal(openCamp.canDelete, false)
+  assert.match(openCamp.deletionReason!, /Cancel each booking/)
+  assert.equal((await events.getEventDetail(actualCity, camp!.id)).deletionReason, openCamp.deletionReason)
   console.log('PASS: custom fee catalog, required registration questions, camp deposit plus tuition and uniform in one atomic receipt with no duplicate collections')
   const [system] = await db.insert(tables.beltSystems).values({ organizationId: org!.id }).returning()
   const [rank] = await db.insert(tables.beltRanks).values({ systemId: system!.id, name: 'White', level: 'white', type: 'kyu', order: 1 }).returning()
@@ -204,6 +211,10 @@ try {
   const beforeDeletion = await events.getEventDetail(actualState, stateEvent!.id)
   await events.updateEventBooking(actualState, stateEvent!.id, linked.id, { version: linked.version, status: 'cancelled', cancellationFee: 0 })
   await events.saveEvent(actualState, { ...baseEvent, scopeNodeId: root!.id, status: 'cancelled' }, stateEvent!.id)
+  const cancelledCamp = (await events.listEvents(actualState)).events.find(event => event.id === stateEvent!.id)!
+  assert.equal(cancelledCamp.canDelete, true)
+  assert.equal(cancelledCamp.deletionReason, null)
+  assert.equal((await events.getEventDetail(actualState, stateEvent!.id)).canDelete, true)
   await assert.rejects(events.deleteEvent(actualCity, stateEvent!.id), /organizing territory/)
   await assert.rejects(events.deleteEvent(actualInstructor, stateEvent!.id), /organizing territory/)
   await events.deleteEvent(actualState, stateEvent!.id)
@@ -211,6 +222,7 @@ try {
   assert.equal((await events.listEvents(actualCity, true)).events.some(event => event.id === stateEvent!.id), false)
   const financialHistory = (await events.listEvents(actualState, true)).events.find(event => event.id === stateEvent!.id)!
   assert.ok(financialHistory.deletedAt)
+  assert.equal(financialHistory.canDelete, false)
   assert.equal(financialHistory.finances!.collected, beforeDeletion.finances!.collected)
   const deleted = await events.getEventDetail(actualState, stateEvent!.id)
   assert.equal(deleted.bookings.length, beforeDeletion.bookings.length)

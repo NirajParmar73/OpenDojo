@@ -108,6 +108,13 @@ async function records(eventId: number, tx: Tx | typeof db = db) {
   return { bookings, ledger, costs }
 }
 
+function eventDeletionReason(event: Camp, hasHistory: boolean, hasActiveBookings: boolean) {
+  if (event.deletedAt) return 'This event has been deleted'
+  if (hasHistory && event.status !== 'cancelled') return hasActiveBookings ? 'Cancel each booking in Bookings, then set Status to Cancelled in Settings before deleting this event.' : 'Set Status to Cancelled in Settings before deleting this event.'
+  if (hasActiveBookings) return 'Cancel each booking before deleting this event.'
+  return null
+}
+
 export async function listEvents(actor: Actor, includeDeleted = false) {
   const all = await db.select().from(tables.campEvents).where(and(eq(tables.campEvents.organizationId, actor.organizationId), includeDeleted && !actor.portal ? undefined : isNull(tables.campEvents.deletedAt))).orderBy(desc(tables.campEvents.startDate))
   const mine = actor.studentId ? await db.select().from(tables.eventBookings).where(eq(tables.eventBookings.studentId, actor.studentId)) : []
@@ -116,7 +123,9 @@ export async function listEvents(actor: Actor, includeDeleted = false) {
   for (const event of all.filter(item => item.deletedAt ? canManageEvent(actor, item) : visible(actor, item) || mine.some(booking => booking.eventId === item.id))) {
     const { bookings, ledger, costs } = await records(event.id)
     const manager = canManageEvent(actor, event)
-    events.push({ ...(manager ? event : publicEvent(event)), canManage: manager, occupancy: eventOccupancy(bookings), bookingCount: bookings.filter(booking => ownsBooking(actor, booking)).length, finances: manager ? eventFinancials(event, bookings, costs, ledger) : null })
+    const request = manager && !bookings.length && !ledger.length && !costs.length ? await db.query.eventRegistrationRequests.findFirst({ where: eq(tables.eventRegistrationRequests.eventId, event.id), columns: { id: true } }) : null
+    const deletionReason = manager ? eventDeletionReason(event, !!(bookings.length || costs.length || ledger.length || request), bookings.some(booking => booking.status !== 'cancelled')) : null
+    events.push({ ...(manager ? event : publicEvent(event)), canManage: manager, canDelete: manager && !deletionReason, deletionReason, occupancy: eventOccupancy(bookings), bookingCount: bookings.filter(booking => ownsBooking(actor, booking)).length, finances: manager ? eventFinancials(event, bookings, costs, ledger) : null })
   }
   return { events, canCreate: actor.manager, currency: organization?.currency || 'INR', scopeOptions: [
     ...(actor.dojoIds === null ? [{ label: 'Entire organization', value: 'organization' }] : []),
@@ -136,10 +145,11 @@ export async function getEventDetail(actor: Actor, id: number) {
   const studentIds = students.map(student => student.id)
   const guardians = studentIds.length ? await db.select().from(tables.guardians).where(inArray(tables.guardians.studentId, studentIds)) : []
   const requests = manager ? await db.select().from(tables.eventRegistrationRequests).where(eq(tables.eventRegistrationRequests.eventId, id)).orderBy(desc(tables.eventRegistrationRequests.id)) : []
+  const deletionReason = manager ? eventDeletionReason(event, !!(bookings.length || costs.length || ledger.length || requests.length), bookings.some(booking => booking.status !== 'cancelled')) : null
   const invitation = manager ? await db.query.eventInvitations.findFirst({ where: eq(tables.eventInvitations.eventId, id), columns: { filename: true, uploadedAt: true } }) : null
   const active = bookings.filter(booking => reservingStatuses.includes(booking.status as 'pending'))
   return {
-    event: manager ? event : publicEvent(event), canManage: manager, portal: actor.portal,
+    event: manager ? event : publicEvent(event), canManage: manager, canDelete: manager && !deletionReason, deletionReason, portal: actor.portal,
     registrationPackages: event.registrationForms.filter(form => form.enabled).map(formSnapshot),
     occupancy: eventOccupancy(bookings),
     bookings: allowed.map(booking => ({ ...booking, balance: bookingBalance(booking, ledger), paymentStatus: bookingPaymentStatus(booking, ledger), missing: bookingMissingDetails(booking) })),
@@ -205,9 +215,9 @@ export async function deleteEvent(actor: Actor, id: number) {
     if (!canManageEvent(actor, event)) return fail('Only event managers within the organizing territory can delete this event', 403)
     const { bookings, costs, ledger } = await records(id, tx)
     const [request] = await tx.select({ id: tables.eventRegistrationRequests.id }).from(tables.eventRegistrationRequests).where(eq(tables.eventRegistrationRequests.eventId, id)).limit(1)
+    const deletionReason = eventDeletionReason(event, !!(bookings.length || costs.length || ledger.length || request), bookings.some(booking => booking.status !== 'cancelled'))
+    if (deletionReason) return fail(`This event has registration or financial history. ${deletionReason}`, 409)
     if (bookings.length || costs.length || ledger.length || request) {
-      if (event.status !== 'cancelled') return fail('This event has registration or financial history. Cancel it before deleting it.', 409)
-      if (bookings.some(booking => booking.status !== 'cancelled')) return fail('Cancel each booking before deleting the event', 409)
       await tx.update(tables.campEvents).set({ deletedAt: new Date(), updatedAt: new Date(), publicRegistrationEnabled: false, publicRegistrationToken: null, registrationForms: event.registrationForms.map(form => ({ ...form, enabled: false })) }).where(eq(tables.campEvents.id, id))
       await audit(tx, actor, id, 'event.deleted', `${event.name}: removed from Events & camps; registration and financial history retained`)
       return { deleted: true }
