@@ -10,6 +10,7 @@ type RecentPayment = {
   student: { id: number, organizationId: number, dojoId: number | null, firstName: string, lastName: string, dojo: { name: string } | null }
   assignment: { feePlan: { name: string } | null } | null
   tuitionAmount: number | null
+  collectionId: number | null
   refunds: Array<{
     id: number
     amount: number
@@ -43,7 +44,7 @@ export default defineEventHandler(async (event) => {
   }) as RecentPayment[]
 
   return payments
-    .filter(payment => payment.student?.organizationId === organizationId
+    .filter(payment => !payment.collectionId && payment.student?.organizationId === organizationId
       && (accessibleDojoIds === null
         ? true
         : payment.student.dojoId !== null && accessibleDojoIds.includes(payment.student.dojoId)))

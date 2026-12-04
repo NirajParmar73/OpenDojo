@@ -2,9 +2,11 @@ import { z } from 'zod'
 import { db, tables } from '../../utils/database'
 import { eq } from 'drizzle-orm'
 import { assertDojoManagementAccess } from '../../utils/permissions'
+import { feeCategories } from '../../../shared/types/finance'
 
 const createFeePlanSchema = z.object({
   name: z.string().min(1),
+  category: z.enum(feeCategories).default('tuition'),
   amount: z.number().int().positive(),
   frequency: z.enum(['monthly', 'quarterly', 'half-annually', 'annual', 'one-time']).default('monthly'),
   dojoId: z.number().int().positive().nullable().optional(),
@@ -60,6 +62,7 @@ export default defineEventHandler(async (event) => {
   const [feePlan] = await db.insert(tables.feePlans).values({
     organizationId: orgId,
     name: body.name,
+    category: body.category,
     amount: body.amount,
     frequency: body.frequency,
     dojoId: body.dojoId || null,

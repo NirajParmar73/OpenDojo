@@ -49,6 +49,8 @@ export const eventSchema = z.object({
   registrationMode: z.enum(['public', 'linked']).default('public'),
   transportProvided: z.boolean().default(true),
   dojoIds: z.array(z.number().int().positive()).max(500).default([]),
+  scopeNodeId: z.number().int().positive().nullable().default(null),
+  scopeDojoId: z.number().int().positive().nullable().default(null),
   capacity: z.number().int().min(0).max(100000).default(0), bedCapacity: z.number().int().min(0).max(100000).default(0), outboundCapacity: z.number().int().min(0).max(100000).default(0), returnCapacity: z.number().int().min(0).max(100000).default(0),
   prices: z.object({ student: money, parent: money, transportOut: money, transportReturn: money, accommodation: money, taxBps: z.number().int().min(0).max(10000) }),
   confirmationRule: z.enum(['staff', 'deposit', 'full']).default('staff'), deposit: money.default(0),
@@ -74,12 +76,15 @@ export const attendeeSchema = z.object({
 })
 export const bookingSchema = z.object({
   studentId: z.number().int().positive(), requestKey: z.string().uuid(),
-  attendees: z.array(attendeeSchema).min(1).max(3),
+  attendees: z.array(attendeeSchema).min(1).max(11),
   contactName: text(), contactPhone: text(60), emergencyName: text().default(''), emergencyPhone: text(60).default(''),
   consent: z.object({ name: text(), phone: text(60), accepted: z.boolean() }),
   discount: money.default(0), notes: text(3000).default(''),
   saveGuardians: z.boolean().default(false), waitlist: z.boolean().default(false),
-}).refine(value => value.attendees.filter(person => person.type === 'student').length === 1, 'A booking must contain one student and up to two parents')
+  registrationFormId: z.string().uuid().nullable().optional(),
+  eventVersion: z.string().datetime().optional(),
+  answers: z.record(z.string(), z.union([z.string().max(3000), z.boolean()])).default({}),
+}).refine(value => value.attendees.filter(person => person.type === 'student').length === 1, 'A booking must contain one student and up to ten accompanying people')
 
 export const publicEventRegistrationSchema = z.object({
   requestKey: z.string().uuid(), sourceType: z.enum(['internal', 'external']).default('internal'), dojoId: z.number().int().positive().nullable().default(null),

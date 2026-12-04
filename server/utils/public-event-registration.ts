@@ -21,7 +21,7 @@ export async function publicRegistrationTarget(http: H3Event, token: string) {
   if (!/^[a-f0-9]{64}$/.test(token)) return unavailable()
   const event = await db.query.campEvents.findFirst({ where: or(and(eq(tables.campEvents.publicRegistrationToken, token), eq(tables.campEvents.publicRegistrationEnabled, true)), sql`${tables.campEvents.registrationForms} @> ${JSON.stringify([{ token, enabled: true }])}::jsonb`) })
   const tenant = http.context.tenant as { id: number } | undefined
-  if (!event || event.status !== 'open' || event.registrationDeadline < today() || (tenant && tenant.id !== event.organizationId)) return unavailable()
+  if (!event || event.deletedAt || event.status !== 'open' || event.registrationDeadline < today() || (tenant && tenant.id !== event.organizationId)) return unavailable()
   const form = event.registrationForms.find(item => item.token === token && item.enabled) || null
   if (!form && (!event.publicRegistrationEnabled || event.publicRegistrationToken !== token)) return unavailable()
   return { event, form }

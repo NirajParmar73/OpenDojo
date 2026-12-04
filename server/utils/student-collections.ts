@@ -1,0 +1,285 @@
+import { randomUUID } from 'node:crypto'
+import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm'
+import { z } from 'zod'
+import { db, tables } from './database'
+import { addEventTransactionInTx, automaticStatus, canManageStudentFees, studentCanAttendEvent, type EventActor } from './events'
+import { isDojoWithinHierarchyNode } from './permissions'
+import { bookingBalance } from '../../shared/utils/event-finance'
+import { feeCategories, feeCategoryOptions, type CollectionAllocation } from '../../shared/types/finance'
+import { calculateFeeBalance } from './fees'
+import { netPaymentAmount } from './refunds'
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
+const money = z.number().int().min(0).max(100_000_000)
+const positiveMoney = money.refine(value => value > 0, 'Enter a positive amount')
+const fail = (message: string, statusCode = 400): never => { throw createError({ statusCode, statusMessage: message }) }
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+const parse = <T extends z.ZodType>(schema: T, input: unknown): z.output<T> => { const result = schema.safeParse(input); if (!result.success) return fail(result.error.issues.map(issue => issue.message).join('; ')); return result.data }
+
+export async function collectionStudent(actor: EventActor, studentId: number, database: Tx | typeof db = db, lock = false) {
+  if (actor.portal || !Number.isSafeInteger(studentId) || studentId <= 0) return fail('Student not found', 404)
+  const query = database.select().from(tables.students).where(and(eq(tables.students.id, studentId), eq(tables.students.organizationId, actor.organizationId)))
+  const [student] = await (lock ? query.for('update') : query)
+  if (!student || (actor.dojoIds !== null && (student.dojoId === null || !actor.dojoIds.includes(student.dojoId)))) return fail('Student not found', 404)
+  if (lock && !canManageStudentFees(actor, student.dojoId)) return fail('This student is outside your financial management scope', 403)
+  return student
+}
+function requireManager(actor: EventActor) { if (!actor.manager) return fail('Fee changes and collections require an administrator for this territory', 403) }
+async function financeAudit(tx: Tx, actor: EventActor, student: typeof tables.students.$inferSelect, action: string, entityType: string, entityId: number, details: string) {
+  await tx.insert(tables.auditLogs).values({ organizationId: actor.organizationId, actorUserId: actor.userId, action, entityType, entityId, targetLabel: `${student.firstName} ${student.lastName}`, scopeType: student.dojoId ? 'dojo' : 'organization', scopeId: student.dojoId, details })
+}
+
+async function studentRecords(studentId: number, database: Tx | typeof db = db) {
+  const [charges, payments, bookings, collections] = await Promise.all([
+    database.select().from(tables.studentFeeCharges).where(eq(tables.studentFeeCharges.studentId, studentId)).orderBy(asc(tables.studentFeeCharges.id)),
+    database.query.payments.findMany({ where: eq(tables.payments.studentId, studentId), with: { refunds: true } }),
+    database.select().from(tables.eventBookings).where(eq(tables.eventBookings.studentId, studentId)),
+    database.select().from(tables.feeCollections).where(eq(tables.feeCollections.studentId, studentId)).orderBy(desc(tables.feeCollections.id)),
+  ])
+  const eventIds = [...new Set(bookings.map(booking => booking.eventId))]
+  const ledger = eventIds.length ? await database.select().from(tables.eventLedger).where(inArray(tables.eventLedger.eventId, eventIds)) : []
+  const balances = charges.map(charge => {
+    const booking = bookings.find(booking => booking.id === charge.eventBookingId)
+    const balance = booking ? bookingBalance(booking, ledger) : null
+    const paid = balance?.paid ?? payments.filter(payment => payment.feeItems.some(item => item.chargeId === charge.id)).reduce((sum, payment) => sum + netPaymentAmount(payment), 0)
+    const amount = balance?.total ?? charge.amount
+    return { ...charge, amount, paid, outstanding: Math.max(0, amount - paid), eventId: booking?.eventId || null, additionalFees: booking?.additionalFees || [], sourcePaymentIds: booking?.additionalFees.flatMap(fee => fee.sourcePaymentIds || []) || [], sourceCollectionIds: booking?.additionalFees.flatMap(fee => fee.sourceCollectionIds || []) || [] }
+  })
+  const receipts = collections.map(collection => ({ ...collection, allocations: collection.allocations.map(allocation => {
+    const payment = payments.find(payment => payment.id === allocation.paymentId)
+    const refunded = payment ? payment.refunds.filter(refund => refund.status === 'completed').reduce((sum, refund) => sum + refund.amount, 0) : ledger.filter(row => row.sourceId === allocation.ledgerId && row.kind === 'refund').reduce((sum, row) => sum + row.amount, 0)
+    return { ...allocation, refunded, refundable: Math.max(0, allocation.amount - refunded) }
+  }) }))
+  return { charges: balances, payments, bookings, ledger, collections: receipts }
+}
+
+export async function studentCollectionData(actor: EventActor, studentId: number) {
+  const student = await collectionStudent(actor, studentId)
+  const [records, plans, assignments, allEvents, revisions, organization, feePauses] = await Promise.all([
+    studentRecords(studentId),
+    db.query.feePlans.findMany({ where: and(eq(tables.feePlans.organizationId, actor.organizationId), eq(tables.feePlans.isActive, 1)), orderBy: (table, { asc }) => [asc(table.name)] }),
+    db.query.studentFeeAssignments.findMany({ where: and(eq(tables.studentFeeAssignments.studentId, studentId), eq(tables.studentFeeAssignments.status, 'active')), with: { feePlan: true, payments: { with: { refunds: true } } } }),
+    db.query.campEvents.findMany({ where: eq(tables.campEvents.organizationId, actor.organizationId) }),
+    db.select({ revision: tables.studentChargeRevisions }).from(tables.studentChargeRevisions).innerJoin(tables.studentFeeCharges, eq(tables.studentFeeCharges.id, tables.studentChargeRevisions.chargeId)).where(eq(tables.studentFeeCharges.studentId, studentId)).orderBy(desc(tables.studentChargeRevisions.id)),
+    db.query.organizations.findFirst({ where: eq(tables.organizations.id, actor.organizationId), columns: { currency: true } }),
+    db.select().from(tables.studentFeePauses).where(eq(tables.studentFeePauses.studentId, studentId)),
+  ])
+  const applicablePlans = (await Promise.all(plans.map(async plan => ((!plan.dojoId && !plan.scopeNodeId) || plan.dojoId === student.dojoId || (student.dojoId && plan.scopeNodeId && await isDojoWithinHierarchyNode(actor.organizationId, student.dojoId, plan.scopeNodeId))) ? plan : null))).filter(plan => plan !== null)
+  const eligibleEvents = allEvents.filter(event => ['open', 'closed', 'completed'].includes(event.status) && studentCanAttendEvent(actor, event, student.dojoId))
+  return {
+    canManage: canManageStudentFees(actor, student.dojoId), student: { id: student.id, name: `${student.firstName} ${student.lastName}` }, currency: organization?.currency || 'INR',
+    categories: feeCategoryOptions, plans: applicablePlans,
+    assignments: assignments.map(assignment => ({ id: assignment.id, label: assignment.feePlan.name, frequency: assignment.feePlan.frequency, startDate: assignment.startDate, ...calculateFeeBalance({ ...assignment, amount: assignment.feePlan.amount, frequency: assignment.feePlan.frequency, feePauses }) })),
+    charges: records.charges, revisions: revisions.map(row => row.revision), collections: records.collections,
+    events: eligibleEvents.map(event => ({ id: event.id, name: event.name, status: event.status, registrationDeadline: event.registrationDeadline, registrationMode: event.registrationMode, scopeNodeId: event.scopeNodeId, scopeDojoId: event.scopeDojoId })),
+    bookings: records.bookings.map(booking => ({ id: booking.id, eventId: booking.eventId, eventName: allEvents.find(event => event.id === booking.eventId)?.name || 'Event', reference: booking.reference, status: booking.status, version: booking.version, additionalFees: booking.additionalFees, ...bookingBalance(booking, records.ledger) })),
+  }
+}
+
+const chargeSchema = z.object({ type: z.enum(feeCategories), label: z.string().trim().min(1).max(200), amount: money, feePlanId: z.number().int().positive().optional(), eventBookingId: z.number().int().positive().optional(), sourcePaymentId: z.number().int().positive().optional(), sourceCollectionId: z.number().int().positive().optional(), reason: z.string().trim().min(3).max(500), version: z.number().int().positive().optional() })
+
+export async function saveStudentCharge(actor: EventActor, studentId: number, input: unknown, chargeId?: number) {
+  requireManager(actor)
+  const body = parse(chargeSchema, input)
+  return db.transaction(async tx => {
+    const student = await collectionStudent(actor, studentId, tx, true)
+    const existing = chargeId ? (await studentRecords(studentId, tx)).charges.find(charge => charge.id === chargeId) : null
+    if (chargeId && !existing) return fail('Charge not found', 404)
+    if (body.sourcePaymentId && body.sourceCollectionId) return fail('Select one original receipt')
+    if (body.sourcePaymentId && !await tx.query.payments.findFirst({ where: and(eq(tables.payments.id, body.sourcePaymentId), eq(tables.payments.studentId, studentId)) })) return fail('Original receipt not found', 404)
+    if (body.sourceCollectionId && !await tx.query.feeCollections.findFirst({ where: and(eq(tables.feeCollections.id, body.sourceCollectionId), eq(tables.feeCollections.studentId, studentId)) })) return fail('Original receipt not found', 404)
+    let label = body.label
+    let amount = body.amount
+    let type = body.type
+    if (body.feePlanId) {
+      const plan = await tx.query.feePlans.findFirst({ where: and(eq(tables.feePlans.id, body.feePlanId), eq(tables.feePlans.organizationId, actor.organizationId)) })
+      const keepingHistoricalPlan = existing?.feePlanId === body.feePlanId
+      if (!plan || (!keepingHistoricalPlan && (!plan.isActive || (plan.dojoId && plan.dojoId !== student.dojoId) || (plan.scopeNodeId && (!student.dojoId || !await isDojoWithinHierarchyNode(actor.organizationId, student.dojoId, plan.scopeNodeId)))))) return fail('Fee is outside this student\'s territory', 403)
+      if (!existing && plan.category === 'tuition' && plan.frequency !== 'one-time') return fail('Assign this recurring plan to the student, then collect it under tuition')
+      type = existing?.type || plan.category
+    }
+    if (body.eventBookingId) {
+      const booking = await tx.query.eventBookings.findFirst({ where: and(eq(tables.eventBookings.id, body.eventBookingId), eq(tables.eventBookings.studentId, studentId)) })
+      if (!booking) return fail('Register this student for the event first', 404)
+      const event = await tx.query.campEvents.findFirst({ where: and(eq(tables.campEvents.id, booking.eventId), eq(tables.campEvents.organizationId, actor.organizationId)) })
+      if (!event) return fail('Event not found', 404)
+      const ledger = await tx.select().from(tables.eventLedger).where(eq(tables.eventLedger.eventId, event.id))
+      amount = bookingBalance(booking, ledger).total; label = `${event.name} - ${booking.reference}`; type = 'camp'
+      const previous = await tx.query.studentFeeCharges.findFirst({ where: eq(tables.studentFeeCharges.eventBookingId, booking.id) })
+      if (previous && previous.id !== chargeId) return fail('This booking already appears in the student\'s charges', 409)
+    } else if (type === 'camp') return fail('Choose the student\'s event booking for camp fees')
+    if (existing) {
+      if (body.version !== existing.version) return fail('This charge changed. Reload before editing.', 409)
+      if (existing.eventBookingId) return fail('Correct camp charges through the event booking')
+      if (existing.type !== type || (existing.feePlanId || null) !== (body.feePlanId || null) || body.eventBookingId) return fail('Keep the original fee category; add a separate charge for another fee')
+      if (amount < existing.paid) return fail('Refund the excess collection before reducing this charge')
+    }
+    const values = { type, label, amount, updatedAt: new Date() }
+    const [saved] = existing ? await tx.update(tables.studentFeeCharges).set({ ...values, version: existing.version + 1 }).where(eq(tables.studentFeeCharges.id, existing.id)).returning() : await tx.insert(tables.studentFeeCharges).values({ ...values, organizationId: actor.organizationId, studentId, feePlanId: body.feePlanId, eventBookingId: body.eventBookingId, sourcePaymentId: body.sourcePaymentId, sourceCollectionId: body.sourceCollectionId, createdBy: actor.userId }).returning()
+    await tx.insert(tables.studentChargeRevisions).values({ chargeId: saved!.id, version: saved!.version, label, amount, reason: body.reason, actorId: actor.userId })
+    await financeAudit(tx, actor, student, existing ? 'charge.corrected' : 'charge.added', 'student_fee_charge', saved!.id, `${label}: ${amount}; ${body.reason}`)
+    return saved!
+  })
+}
+
+const collectionSchema = z.object({ requestKey: z.string().uuid(), receivedOn: z.string().date(), method: z.enum(['cash', 'bank_transfer', 'card', 'other']), reference: z.string().trim().max(200).default(''), notes: z.string().trim().max(2000).default(''), lines: z.array(z.object({ chargeId: z.number().int().positive().optional(), bookingId: z.number().int().positive().optional(), assignmentId: z.number().int().positive().optional(), billingPeriod: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(), amount: positiveMoney }).refine(line => [line.chargeId, line.bookingId, line.assignmentId].filter(Boolean).length === 1, 'Choose one fee for each collection line')).min(1).max(30) })
+
+export async function collectStudentFees(actor: EventActor, studentId: number, input: unknown) {
+  requireManager(actor)
+  const body = parse(collectionSchema, input)
+  if (body.receivedOn > today()) return fail('A received payment cannot have a future date')
+  return db.transaction(async tx => {
+    const student = await collectionStudent(actor, studentId, tx, true)
+    const prior = await tx.query.feeCollections.findFirst({ where: and(eq(tables.feeCollections.organizationId, actor.organizationId), eq(tables.feeCollections.requestKey, body.requestKey)) })
+    if (prior) { if (prior.studentId !== studentId) return fail('This request belongs to another student', 409); return prior }
+    const records = await studentRecords(studentId, tx)
+    const total = body.lines.reduce((sum, line) => sum + line.amount, 0)
+    if (total > 100_000_000) return fail('Collection total is too large')
+    const [collection] = await tx.insert(tables.feeCollections).values({ organizationId: actor.organizationId, studentId, receiptNumber: `COL-${randomUUID().slice(0, 12).toUpperCase()}`, requestKey: body.requestKey, receivedOn: body.receivedOn, method: body.method, reference: body.reference, notes: body.notes, amount: total, createdBy: actor.userId }).returning()
+    const allocations: CollectionAllocation[] = []
+    const seen = new Set<string>()
+    // Consistent event lock order also serializes simultaneous booking payments.
+    const orderedLines = [...body.lines].sort((a, b) => {
+      const eventFor = (line: typeof a) => records.bookings.find(booking => booking.id === (line.bookingId || records.charges.find(charge => charge.id === line.chargeId)?.eventBookingId))?.eventId || 0
+      return eventFor(a) - eventFor(b)
+    })
+    for (const line of orderedLines) {
+      const charge = line.chargeId ? records.charges.find(charge => charge.id === line.chargeId) : null
+      if (line.chargeId && !charge) return fail('Charge not found', 404)
+      const bookingId = line.bookingId || charge?.eventBookingId
+      const key = bookingId ? `booking:${bookingId}` : line.assignmentId ? `assignment:${line.assignmentId}` : `charge:${line.chargeId}`
+      if (seen.has(key)) return fail('A fee can appear only once in a collection')
+      seen.add(key)
+      if (bookingId) {
+        const booking = records.bookings.find(booking => booking.id === bookingId)
+        if (!booking) return fail('Student booking not found', 404)
+        const row = await addEventTransactionInTx(tx, actor, booking.eventId, { kind: 'payment', bookingId, amount: line.amount, method: body.method, reference: body.reference, occurredOn: body.receivedOn, description: `Student collection ${collection!.receiptNumber}`, requestKey: randomUUID() }, studentId)
+        allocations.push({ label: charge?.label || `Event booking ${booking.reference}`, amount: line.amount, chargeId: charge?.id, eventId: booking.eventId, bookingId, ledgerId: row!.id })
+        continue
+      }
+      let label = charge?.label || 'Tuition'
+      let assignmentId: number | null = null
+      let programEnrollmentId: number | null = null
+      let tuitionAmount = 0
+      if (line.assignmentId) {
+        const assignment = await tx.query.studentFeeAssignments.findFirst({ where: and(eq(tables.studentFeeAssignments.id, line.assignmentId), eq(tables.studentFeeAssignments.studentId, studentId), eq(tables.studentFeeAssignments.status, 'active')), with: { feePlan: true } })
+        if (!assignment || !line.billingPeriod) return fail('Select an active tuition assignment and fee period')
+        const start = assignment.startDate.toISOString().slice(0, 7)
+        const end = assignment.endDate?.toISOString().slice(0, 7)
+        if (line.billingPeriod < start || (end && line.billingPeriod > end)) return fail('Fee period is outside the assignment dates')
+        const month = (value: string) => Number(value.slice(0, 4)) * 12 + Number(value.slice(5, 7))
+        const step = ({ quarterly: 3, 'half-annually': 6, annual: 12, 'one-time': 0 } as Record<string, number>)[assignment.feePlan.frequency || 'monthly'] ?? 1
+        const offset = month(line.billingPeriod) - month(start)
+        if (step === 0 ? offset !== 0 : offset % step !== 0) return fail('Fee period must align with this plan\'s billing interval')
+        assignmentId = assignment.id; programEnrollmentId = assignment.programEnrollmentId; tuitionAmount = line.amount; label = `${assignment.feePlan.name} (${line.billingPeriod})`
+      } else if (!charge || line.amount > charge.outstanding) return fail('Collection exceeds the remaining fee balance', 409)
+      const [payment] = await tx.insert(tables.payments).values({ studentId, assignmentId, programEnrollmentId, collectionId: collection!.id, amount: line.amount, tuitionAmount, feeItems: charge ? [{ type: charge.type, label: charge.label, amount: line.amount, chargeId: charge.id }] : [], paymentDate: new Date(`${body.receivedOn}T12:00:00Z`), billingPeriod: line.billingPeriod || null, method: body.method, referenceNumber: body.reference, receiptNumber: `RCP-${randomUUID().slice(0, 12).toUpperCase()}`, notes: `Part of ${collection!.receiptNumber}` }).returning()
+      allocations.push({ label, amount: line.amount, chargeId: charge?.id, paymentId: payment!.id })
+    }
+    const [saved] = await tx.update(tables.feeCollections).set({ allocations }).where(eq(tables.feeCollections.id, collection!.id)).returning()
+    await financeAudit(tx, actor, student, 'fees.collected', 'fee_collection', saved!.id, `${saved!.receiptNumber}: ${total}`)
+    return saved!
+  })
+}
+
+export async function refundCollection(actor: EventActor, collectionId: number, input: unknown) {
+  requireManager(actor)
+  const body = parse(z.object({ requestKey: z.string().uuid(), allocationIndex: z.number().int().min(0), amount: positiveMoney, refundedOn: z.string().date(), method: z.enum(['cash', 'bank_transfer', 'card', 'other']), reason: z.string().trim().min(3).max(500) }), input)
+  if (body.refundedOn > today()) return fail('Refund date cannot be in the future')
+  return db.transaction(async tx => {
+    const collection = await tx.query.feeCollections.findFirst({ where: and(eq(tables.feeCollections.id, collectionId), eq(tables.feeCollections.organizationId, actor.organizationId)) })
+    if (!collection) return fail('Receipt not found', 404)
+    const student = await collectionStudent(actor, collection.studentId, tx, true)
+    const allocation = collection.allocations[body.allocationIndex]
+    if (!allocation || body.refundedOn < collection.receivedOn) return fail('Choose a receipt line and a valid refund date')
+    if (allocation.eventId && allocation.ledgerId && allocation.bookingId) {
+      const prior = await tx.query.eventLedger.findFirst({ where: and(eq(tables.eventLedger.eventId, allocation.eventId), eq(tables.eventLedger.requestKey, body.requestKey)) })
+      if (prior) { if (prior.kind !== 'refund' || prior.sourceId !== allocation.ledgerId) return fail('Refund request belongs to another receipt line', 409); return { success: true } }
+      await addEventTransactionInTx(tx, actor, allocation.eventId, { kind: 'refund', sourceId: allocation.ledgerId, bookingId: allocation.bookingId, amount: body.amount, method: body.method, occurredOn: body.refundedOn, description: body.reason, requestKey: body.requestKey }, student.id)
+    } else if (allocation.paymentId) {
+      const [payment] = await tx.select().from(tables.payments).where(and(eq(tables.payments.id, allocation.paymentId), eq(tables.payments.studentId, student.id))).for('update')
+      if (!payment) return fail('Payment not found', 404)
+      const refunds = await tx.select().from(tables.paymentRefunds).where(and(eq(tables.paymentRefunds.paymentId, payment.id), eq(tables.paymentRefunds.status, 'completed')))
+      if (refunds.some(row => row.referenceNumber === `COLREF:${body.requestKey}`)) return { success: true }
+      if (body.amount > payment.amount - refunds.reduce((sum, row) => sum + row.amount, 0)) return fail('Refund exceeds the remaining original payment', 409)
+      await tx.insert(tables.paymentRefunds).values({ paymentId: payment.id, amount: body.amount, tuitionAmount: payment.tuitionAmount ? body.amount : 0, refundNumber: `REF-${randomUUID().slice(0, 12).toUpperCase()}`, refundedAt: new Date(`${body.refundedOn}T12:00:00Z`), method: body.method, referenceNumber: `COLREF:${body.requestKey}`, reason: body.reason, status: 'completed', createdBy: actor.userId })
+    } else return fail('Receipt line not found', 404)
+    await financeAudit(tx, actor, student, 'fees.refunded', 'fee_collection', collectionId, `${allocation.label}: ${body.amount}; ${body.reason}`)
+    return { success: true }
+  })
+}
+
+export async function receiptAdditionalCharges(studentId: number, paymentId?: number, collectionId?: number) {
+  const records = await studentRecords(studentId)
+  return records.charges.filter(charge => paymentId ? charge.sourcePaymentId === paymentId || charge.sourcePaymentIds.includes(paymentId) : charge.sourceCollectionId === collectionId || charge.sourceCollectionIds.includes(collectionId || 0))
+}
+export async function studentAdditionalBalances(studentId: number) { return (await studentRecords(studentId)).charges }
+
+export async function saveStudentEventFee(actor: EventActor, studentId: number, bookingId: number, input: unknown) {
+  requireManager(actor)
+  const body = parse(z.object({ type: z.enum(feeCategories), label: z.string().trim().min(1).max(200), amount: money, reason: z.string().trim().min(3).max(500), version: z.number().int().positive(), feeId: z.string().uuid().optional(), sourcePaymentId: z.number().int().positive().optional(), sourceCollectionId: z.number().int().positive().optional() }), input)
+  return db.transaction(async tx => {
+    const student = await collectionStudent(actor, studentId, tx, true)
+    const found = await tx.query.eventBookings.findFirst({ where: and(eq(tables.eventBookings.id, bookingId), eq(tables.eventBookings.studentId, studentId)) })
+    if (!found) return fail('Student booking not found', 404)
+    const [event] = await tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, found.eventId), eq(tables.campEvents.organizationId, actor.organizationId))).for('update')
+    if (!event) return fail('Event not found', 404)
+    const booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, bookingId) })
+    if (!booking || booking.version !== body.version) return fail('This booking changed. Reload before adding or correcting a fee.', 409)
+    if (['cancelled', 'waitlisted'].includes(booking.status)) return fail('Additional fees require an active reserved booking')
+    if (body.sourcePaymentId && body.sourceCollectionId) return fail('Select one original receipt')
+    if (body.sourcePaymentId && !await tx.query.payments.findFirst({ where: and(eq(tables.payments.id, body.sourcePaymentId), eq(tables.payments.studentId, studentId)) })) return fail('Original receipt not found', 404)
+    if (body.sourceCollectionId && !await tx.query.feeCollections.findFirst({ where: and(eq(tables.feeCollections.id, body.sourceCollectionId), eq(tables.feeCollections.studentId, studentId)) })) return fail('Original receipt not found', 404)
+    const fees = [...booking.additionalFees]
+    const index = body.feeId ? fees.findIndex(fee => fee.id === body.feeId) : -1
+    if (body.feeId && index < 0) return fail('Camp fee not found', 404)
+    const previous = index >= 0 ? fees[index]! : null
+    const fee = { id: previous?.id || randomUUID(), type: body.type, label: body.label, amount: body.amount, version: (previous?.version || 0) + 1, sourcePaymentIds: [...new Set([...(previous?.sourcePaymentIds || []), ...(body.sourcePaymentId ? [body.sourcePaymentId] : [])])], sourceCollectionIds: [...new Set([...(previous?.sourceCollectionIds || []), ...(body.sourceCollectionId ? [body.sourceCollectionId] : [])])] }
+    if (index >= 0) fees[index] = fee; else fees.push(fee)
+    if (fees.length > 30 || fees.reduce((sum, fee) => sum + fee.amount, 0) > 100_000_000) return fail('Too many additional camp fees or total amount too large')
+    const ledger = await tx.select().from(tables.eventLedger).where(eq(tables.eventLedger.eventId, event.id))
+    const before = bookingBalance(booking, ledger)
+    const after = bookingBalance({ ...booking, additionalFees: fees }, ledger)
+    if (after.total < before.paid && after.total < before.total) return fail('Refund the excess collection before reducing this camp charge')
+    await tx.update(tables.eventBookings).set({ additionalFees: fees, status: automaticStatus(event, { ...booking, additionalFees: fees }, ledger), version: booking.version + 1, updatedAt: new Date() }).where(eq(tables.eventBookings.id, bookingId))
+    const charge = await tx.query.studentFeeCharges.findFirst({ where: eq(tables.studentFeeCharges.eventBookingId, bookingId) })
+    if (!charge) {
+      const [added] = await tx.insert(tables.studentFeeCharges).values({ organizationId: actor.organizationId, studentId, type: 'camp', eventBookingId: bookingId, label: `${event.name} - ${booking.reference}`, amount: after.total, sourcePaymentId: body.sourcePaymentId, sourceCollectionId: body.sourceCollectionId, createdBy: actor.userId }).returning()
+      await tx.insert(tables.studentChargeRevisions).values({ chargeId: added!.id, version: 1, label: added!.label, amount: after.total, reason: body.reason, actorId: actor.userId })
+    } else {
+      const attach = !charge.sourcePaymentId && !charge.sourceCollectionId
+      await tx.update(tables.studentFeeCharges).set({ amount: after.total, version: charge.version + 1, ...(attach ? { sourcePaymentId: body.sourcePaymentId, sourceCollectionId: body.sourceCollectionId } : {}), updatedAt: new Date() }).where(eq(tables.studentFeeCharges.id, charge.id))
+      await tx.insert(tables.studentChargeRevisions).values({ chargeId: charge.id, version: charge.version + 1, label: charge.label, amount: after.total, reason: body.reason, actorId: actor.userId })
+    }
+    await tx.insert(tables.eventActivity).values({ eventId: event.id, bookingId, actor: actor.label, action: 'booking.additional_fee', details: JSON.stringify({ previous, fee, reason: body.reason }) })
+    await financeAudit(tx, actor, student, 'event.fee_corrected', 'event_booking', bookingId, JSON.stringify({ previous, fee, reason: body.reason }))
+    return { success: true }
+  })
+}
+
+export async function linkStudentEventBooking(actor: EventActor, studentId: number, input: unknown) {
+  requireManager(actor)
+  const body = parse(z.object({ reference: z.string().trim().min(3).max(80), reason: z.string().trim().min(3).max(500) }), input)
+  return db.transaction(async tx => {
+    const student = await collectionStudent(actor, studentId, tx, true)
+    let booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.reference, body.reference) })
+    if (!booking) return fail('Booking not found', 404)
+    const [event] = await tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, booking.eventId), eq(tables.campEvents.organizationId, actor.organizationId))).for('update')
+    if (!event || event.deletedAt || !studentCanAttendEvent(actor, event, student.dojoId)) return fail('Booking not found', 404)
+    booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, booking.id) })
+    if (!booking) return fail('Booking not found', 404)
+    if (booking.studentId === studentId) return booking
+    if (booking.studentId || !booking.guestProfile) return fail('This booking is already linked to another student', 409)
+    const students = booking.attendees.filter(person => person.type === 'student')
+    const normalize = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+    if (students.length !== 1) return fail('A group booking must be managed through the event workspace; link only a single-student family booking')
+    if (normalize(students[0]!.name) !== normalize(`${student.firstName} ${student.lastName}`) || (students[0]!.dateOfBirth || booking.guestProfile.dateOfBirth) !== student.dateOfBirth?.toISOString().slice(0, 10)) return fail('The registered student name and birth date must match this profile')
+    const duplicate = await tx.query.eventBookings.findFirst({ where: and(eq(tables.eventBookings.eventId, event.id), eq(tables.eventBookings.studentId, studentId), ne(tables.eventBookings.status, 'cancelled')) })
+    if (duplicate) return fail('This student already has a booking in this event', 409)
+    const context = booking.guestProfile
+    const [saved] = await tx.update(tables.eventBookings).set({ studentId, dojoId: student.dojoId, guestProfile: null, attendees: booking.attendees.map(person => person.type === 'student' ? { ...person, studentId } : person), notes: `${booking.notes}\nOriginal registration: ${context.dojoName}; ${context.city || ''}; ${context.state}; ${context.country}; ${context.instructorName || ''}`.trim(), version: booking.version + 1, updatedAt: new Date() }).where(eq(tables.eventBookings.id, booking.id)).returning()
+    await financeAudit(tx, actor, student, 'event.booking_linked', 'event_booking', booking.id, `${booking.reference}; ${body.reason}`)
+    await tx.insert(tables.eventActivity).values({ eventId: event.id, bookingId: booking.id, actor: actor.label, action: 'booking.linked_to_student', details: `${booking.reference}: ${body.reason}` })
+    return saved!
+  })
+}

@@ -4,6 +4,8 @@ import { db, tables } from '../../../utils/database'
 import { formatAmount } from '../../../utils/currency'
 import { calculateFeeBalance } from '../../../utils/fees'
 import { hasStudentReportAccess } from '../../../utils/permissions'
+import { studentAdditionalBalances } from '../../../utils/student-collections'
+import { bookingBalance } from '../../../../shared/utils/event-finance'
 
 export default defineEventHandler(async (event) => {
   const session = await getUserSession(event)
@@ -29,6 +31,11 @@ export default defineEventHandler(async (event) => {
     db.query.payments.findMany({ where: eq(tables.payments.studentId, studentId), with: { assignment: { with: { feePlan: true } }, refunds: true }, orderBy: (payment, { desc }) => [desc(payment.paymentDate)] }),
     db.query.studentFeeAssignments.findMany({ where: eq(tables.studentFeeAssignments.studentId, studentId), with: { feePlan: true, payments: { with: { refunds: true } } } }),
   ])
+  const [eventRows, eventBookings, charges] = await Promise.all([
+    db.select({ row: tables.eventLedger, eventName: tables.campEvents.name }).from(tables.eventLedger).innerJoin(tables.eventBookings, eq(tables.eventBookings.id, tables.eventLedger.bookingId)).innerJoin(tables.campEvents, eq(tables.campEvents.id, tables.eventLedger.eventId)).where(and(eq(tables.eventBookings.studentId, studentId), eq(tables.campEvents.organizationId, organizationId))),
+    db.select().from(tables.eventBookings).where(eq(tables.eventBookings.studentId, studentId)),
+    studentAdditionalBalances(studentId),
+  ])
   type LedgerEntry = {
     type: 'payment' | 'refund'
     date: Date
@@ -43,7 +50,7 @@ export default defineEventHandler(async (event) => {
       type: 'payment',
       date: new Date(payment.paymentDate),
       reference: payment.receiptNumber,
-      description: payment.assignment?.feePlan?.name || 'General payment',
+      description: payment.assignment?.feePlan?.name || payment.feeItems.map((item: { label: string }) => item.label).join(', ') || 'General payment',
       method: payment.method || 'cash',
       amount: payment.amount,
       payment,
@@ -60,10 +67,10 @@ export default defineEventHandler(async (event) => {
       })
     }
     return entries
-  }).filter(entry => (!from || entry.date >= from) && (!to || entry.date <= to))
+  }).concat(eventRows.map(({ row, eventName }) => ({ type: row.kind === 'refund' ? 'refund' as const : 'payment' as const, date: new Date(`${row.occurredOn}T12:00:00Z`), reference: row.receiptNumber, description: eventName, method: row.method, amount: row.kind === 'refund' ? -row.amount : row.amount, payment: null }))).filter(entry => (!from || entry.date >= from) && (!to || entry.date <= to))
     .sort((a, b) => b.date.getTime() - a.date.getTime())
   const totalReceived = ledger.reduce((sum, entry) => sum + entry.amount, 0)
-  const totalOutstanding = assignments.reduce((sum, assignment: any) => sum + calculateFeeBalance({ amount: assignment.feePlan.amount, discount: assignment.discount, frequency: assignment.feePlan.frequency, startDate: assignment.startDate, endDate: assignment.endDate, dueDay: assignment.dueDay, payments: assignment.payments, feePauses: student.feePauses }).outstandingAmount, 0)
+  const totalOutstanding = assignments.reduce((sum, assignment: any) => sum + calculateFeeBalance({ amount: assignment.feePlan.amount, discount: assignment.discount, frequency: assignment.feePlan.frequency, startDate: assignment.startDate, endDate: assignment.endDate, dueDay: assignment.dueDay, payments: assignment.payments, feePauses: student.feePauses }).outstandingAmount, 0) + charges.filter(charge => !charge.eventBookingId).reduce((sum, charge) => sum + charge.outstanding, 0) + eventBookings.reduce((sum, booking) => sum + bookingBalance(booking, eventRows.map(row => row.row)).outstanding, 0)
   const currency = organization?.currency || 'INR'
 
   const doc = new PDFDocument({ margin: 50, size: 'A4' })

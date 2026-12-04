@@ -1,0 +1,1 @@
+ALTER TABLE "event_bookings" ADD COLUMN "additional_fees" jsonb DEFAULT '[]'::jsonb NOT NULL;

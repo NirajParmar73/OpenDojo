@@ -1,5 +1,6 @@
 export type EventStatus = 'draft' | 'open' | 'closed' | 'completed' | 'cancelled'
 export type BookingStatus = 'provisional' | 'pending' | 'confirmed' | 'waitlisted' | 'cancelled'
+export type EventAdditionalFee = { id: string, type: string, label: string, amount: number, version: number, sourcePaymentIds?: number[], sourceCollectionIds?: number[] }
 export interface EventPrices {
   student: number
   parent: number

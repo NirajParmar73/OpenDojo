@@ -6,26 +6,26 @@ export function attendeeRequestsTransport(person: Pick<EventAttendee, 'transport
   return person.transportOut || person.transportReturn || Boolean(person.busOut?.trim() || person.busReturn?.trim())
 }
 
-export function eventCharge(attendees: Pick<EventAttendee, 'type' | 'transportOut' | 'transportReturn' | 'accommodation' | 'underFive'>[], prices: EventPrices, discount = 0) {
+export function eventCharge(attendees: Pick<EventAttendee, 'type' | 'transportOut' | 'transportReturn' | 'accommodation' | 'underFive'>[], prices: EventPrices, discount = 0, additionalAmount = 0) {
   const subtotal = attendees.reduce((sum, person) => {
     if (person.type === 'parent' && person.underFive) return sum
     return sum + prices[person.type]
       + (person.transportOut ? prices.transportOut : 0)
       + (person.transportReturn ? prices.transportReturn : 0)
       + (person.accommodation ? prices.accommodation : 0)
-  }, 0)
+  }, additionalAmount)
   const net = Math.max(0, subtotal - discount)
   const tax = Math.round(net * prices.taxBps / 10000)
   return { subtotal, discount, net, tax, total: net + tax }
 }
 
-export function bookingCharge(booking: { status: string, attendees: EventAttendee[], prices: EventPrices, discount: number, cancellationFee: number }) {
+export function bookingCharge(booking: { status: string, attendees: EventAttendee[], prices: EventPrices, discount: number, cancellationFee: number, additionalFees?: { amount: number }[] }) {
   if (booking.status === 'waitlisted') return { subtotal: 0, discount: 0, net: 0, tax: 0, total: 0 }
   if (booking.status === 'cancelled') {
     const tax = Math.round(booking.cancellationFee * booking.prices.taxBps / 10000)
     return { subtotal: booking.cancellationFee, discount: 0, net: booking.cancellationFee, tax, total: booking.cancellationFee + tax }
   }
-  return eventCharge(booking.attendees, booking.prices, booking.discount)
+  return eventCharge(booking.attendees, booking.prices, booking.discount, (booking.additionalFees || []).reduce((sum, fee) => sum + fee.amount, 0))
 }
 
 export function bookingBalance(booking: Parameters<typeof bookingCharge>[0] & { id: number }, ledger: { bookingId: number | null, kind: string, amount: number }[]) {

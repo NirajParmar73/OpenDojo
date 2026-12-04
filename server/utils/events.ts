@@ -1,11 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
 import type { H3Event } from 'h3'
 import { db, tables } from './database'
 import { getAccessibleDojoIds } from './permissions'
 import { attendeeRequestsTransport, bookingBalance, bookingMissingDetails, bookingPaymentStatus, capacityProblem, eventCharge, eventFinancials, eventOccupancy, reservingStatuses } from '../../shared/utils/event-finance'
 import type { EventAnswer, EventAttendee, EventGuestProfile, EventPrices, EventRegistrationFormSnapshot } from '../../shared/types/events'
-import { bookingSchema, bookingUpdateSchema, costSchema, costUpdateSchema, eventRequestCorrectionSchema, eventSchema, ledgerSchema } from './event-validation'
+import { bookingSchema, bookingUpdateSchema, costSchema, costUpdateSchema, eventRequestCorrectionSchema, eventSchema, ledgerSchema, validateEventAnswers } from './event-validation'
+import { formPrices, formSnapshot } from './event-registration-forms'
+import { tournamentAge } from '../../shared/utils/tournament-participation'
 import { z } from 'zod'
 
 type Camp = typeof tables.campEvents.$inferSelect
@@ -28,15 +30,55 @@ export async function eventActor(http: H3Event, portal = false) {
   const student = studentId ? await db.query.students.findFirst({ where: and(eq(tables.students.id, studentId), eq(tables.students.organizationId, user.organizationId)) }) : null
   if (portal && !student) return fail('Student not found', 404)
   const dojoIds = portal ? (student?.dojoId ? [student.dojoId] : []) : await getAccessibleDojoIds(user.id, user.organizationId)
-  return { organizationId: user.organizationId, userId: portal ? null : user.id, studentId, student, dojoIds, portal, manager: !portal && managerRoles.includes(user.role), label: `${portal ? 'Student' : 'Staff'} ${user.id}: ${user.name}` }
+  const [nodes, locations, assignments, currentUser] = await Promise.all([
+    db.query.hierarchyNodes.findMany({ where: eq(tables.hierarchyNodes.organizationId, user.organizationId), columns: { id: true, parentId: true, name: true } }),
+    db.query.dojos.findMany({ where: eq(tables.dojos.organizationId, user.organizationId), columns: { id: true, nodeId: true, name: true } }),
+    portal ? [] : db.query.assignments.findMany({ where: eq(tables.assignments.userId, user.id) }),
+    portal ? null : db.query.users.findFirst({ where: and(eq(tables.users.id, user.id), eq(tables.users.organizationId, user.organizationId)) }),
+  ])
+  if (!portal && (!currentUser || currentUser.status !== 'active')) return fail('Sign in to continue', 401)
+  if (!portal && currentUser?.role === 'student') return fail('Staff access is required', 403)
+  const managementAssignments = assignments.filter(assignment => managerRoles.includes(assignment.role))
+  const managedNodes = new Set(managementAssignments.filter(assignment => assignment.scopeType === 'node' && nodes.some(node => node.id === assignment.scopeId)).map(assignment => assignment.scopeId))
+  let previousSize = -1
+  while (previousSize !== managedNodes.size) { previousSize = managedNodes.size; for (const node of nodes) if (node.parentId && managedNodes.has(node.parentId)) managedNodes.add(node.id) }
+  const nodeIds = dojoIds === null ? nodes.map(node => node.id) : [...managedNodes]
+  const permittedDojos = dojoIds === null ? null : dojoIds.filter(id => locations.some(location => location.id === id))
+  const managedDojoIds = dojoIds === null ? null : locations.filter(location => managedNodes.has(location.nodeId) || managementAssignments.some(assignment => assignment.scopeType === 'dojo' && assignment.scopeId === location.id)).map(location => location.id)
+  const manager = !portal && (managedDojoIds === null || managedDojoIds.length > 0 || nodeIds.length > 0)
+  return { organizationId: user.organizationId, userId: portal ? null : user.id, studentId, student, dojoIds: permittedDojos, managedDojoIds, portal, manager, nodeIds, nodes, locations, label: `${portal ? 'Student' : 'Staff'} ${user.id}: ${user.name}` }
 }
-type Actor = Awaited<ReturnType<typeof eventActor>>
+export type EventActor = Awaited<ReturnType<typeof eventActor>>
+type Actor = Pick<EventActor, 'organizationId' | 'userId' | 'studentId' | 'student' | 'dojoIds' | 'portal' | 'manager' | 'label'> & Partial<Pick<EventActor, 'nodeIds' | 'nodes' | 'locations' | 'managedDojoIds'>>
 
-export function canManageEvent(actor: Actor, event: Pick<Camp, 'dojoIds' | 'registrationMode'>) {
-  return actor.manager && (event.registrationMode === 'public' ? actor.dojoIds === null : actor.dojoIds === null || (event.dojoIds.length > 0 && event.dojoIds.every(id => actor.dojoIds!.includes(id))))
+export function canManageStudentFees(actor: Actor, dojoId: number | null) {
+  const ids = actor.managedDojoIds === undefined ? actor.dojoIds : actor.managedDojoIds
+  return actor.manager && (ids === null || (dojoId !== null && ids.includes(dojoId)))
+}
+
+export function canManageEvent(actor: Actor, event: Pick<Camp, 'dojoIds' | 'registrationMode'> & Partial<Pick<Camp, 'scopeNodeId' | 'scopeDojoId'>>) {
+  if (!actor.manager) return false
+  if (actor.dojoIds === null) return true
+  if (event.scopeNodeId) return !!actor.nodeIds?.includes(event.scopeNodeId)
+  if (event.scopeDojoId) return canManageStudentFees(actor, event.scopeDojoId)
+  return event.registrationMode !== 'public' && event.dojoIds.length > 0 && event.dojoIds.every(id => canManageStudentFees(actor, id))
+}
+export function eventLocationIds(actor: Actor, event: Pick<Camp, 'dojoIds'> & Partial<Pick<Camp, 'scopeNodeId' | 'scopeDojoId'>>) {
+  if (event.scopeDojoId) return [event.scopeDojoId]
+  if (event.scopeNodeId) {
+    const nodes = new Set([event.scopeNodeId])
+    let size = 0
+    while (size !== nodes.size) { size = nodes.size; for (const node of actor.nodes || []) if (node.parentId && nodes.has(node.parentId)) nodes.add(node.id) }
+    return (actor.locations || []).filter(location => nodes.has(location.nodeId)).map(location => location.id)
+  }
+  return event.dojoIds
+}
+export function studentCanAttendEvent(actor: Actor, event: Camp, dojoId: number | null) {
+  const ids = eventLocationIds(actor, event)
+  return (!event.scopeNodeId && !event.scopeDojoId && !ids.length) || (dojoId !== null && ids.includes(dojoId))
 }
 function visible(actor: Actor, event: Camp) {
-  if (event.registrationMode === 'public') return canManageEvent(actor, event)
+  if (event.registrationMode === 'public') return canManageEvent(actor, event) || (!actor.portal && actor.manager && (actor.dojoIds === null || actor.dojoIds.some(id => studentCanAttendEvent(actor, event, id))))
   return (!actor.portal || event.status !== 'draft') && (!event.dojoIds.length || actor.dojoIds === null || event.dojoIds.some(id => actor.dojoIds!.includes(id)))
 }
 function ownsBooking(actor: Actor, booking: Booking) {
@@ -46,11 +88,12 @@ function publicEvent(event: Camp) {
   const { fixedBudget: _a, perPersonBudget: _b, overheadBudget: _c, createdBy: _d, publicRegistrationToken: _e, registrationForms: _f, ...publicFields } = event
   return publicFields
 }
-async function eventRecord(actor: Actor, id: number, tx: Tx | typeof db = db, lock = false) {
+async function eventRecord(actor: Actor, id: number, tx: Tx | typeof db = db, lock = false, allowDeleted = false) {
   if (!Number.isSafeInteger(id) || id <= 0) return fail('Invalid event ID')
   const query = tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, id), eq(tables.campEvents.organizationId, actor.organizationId)))
   const [event] = await (lock ? query.for('update') : query)
   if (!event) return fail('Event not found', 404)
+  if (lock && event.deletedAt && !allowDeleted) return fail('This event has been deleted', 409)
   return event
 }
 async function audit(tx: Tx, actor: Actor, eventId: number, action: string, details: string, bookingId?: number) {
@@ -65,17 +108,21 @@ async function records(eventId: number, tx: Tx | typeof db = db) {
   return { bookings, ledger, costs }
 }
 
-export async function listEvents(actor: Actor) {
-  const all = await db.select().from(tables.campEvents).where(eq(tables.campEvents.organizationId, actor.organizationId)).orderBy(desc(tables.campEvents.startDate))
+export async function listEvents(actor: Actor, includeDeleted = false) {
+  const all = await db.select().from(tables.campEvents).where(and(eq(tables.campEvents.organizationId, actor.organizationId), includeDeleted && !actor.portal ? undefined : isNull(tables.campEvents.deletedAt))).orderBy(desc(tables.campEvents.startDate))
   const mine = actor.studentId ? await db.select().from(tables.eventBookings).where(eq(tables.eventBookings.studentId, actor.studentId)) : []
   const organization = await db.query.organizations.findFirst({ where: eq(tables.organizations.id, actor.organizationId), columns: { currency: true } })
   const events = []
-  for (const event of all.filter(item => visible(actor, item) || mine.some(booking => booking.eventId === item.id))) {
+  for (const event of all.filter(item => item.deletedAt ? canManageEvent(actor, item) : visible(actor, item) || mine.some(booking => booking.eventId === item.id))) {
     const { bookings, ledger, costs } = await records(event.id)
     const manager = canManageEvent(actor, event)
     events.push({ ...(manager ? event : publicEvent(event)), canManage: manager, occupancy: eventOccupancy(bookings), bookingCount: bookings.filter(booking => ownsBooking(actor, booking)).length, finances: manager ? eventFinancials(event, bookings, costs, ledger) : null })
   }
-  return { events, canCreate: actor.manager && actor.dojoIds === null, currency: organization?.currency || 'INR' }
+  return { events, canCreate: actor.manager, currency: organization?.currency || 'INR', scopeOptions: [
+    ...(actor.dojoIds === null ? [{ label: 'Entire organization', value: 'organization' }] : []),
+    ...(actor.nodes || []).filter(node => actor.dojoIds === null || actor.nodeIds?.includes(node.id)).map(node => ({ label: node.name, value: `node:${node.id}` })),
+    ...(actor.locations || []).filter(location => canManageStudentFees(actor, location.id)).map(location => ({ label: location.name, value: `dojo:${location.id}` })),
+  ] }
 }
 
 export async function getEventDetail(actor: Actor, id: number) {
@@ -85,7 +132,7 @@ export async function getEventDetail(actor: Actor, id: number) {
   if (!visible(actor, event) && !bookings.some(booking => actor.portal && ownsBooking(actor, booking))) return fail('Event not found', 404)
   const allowed = bookings.filter(booking => manager || ownsBooking(actor, booking))
   const bookingIds = allowed.map(booking => booking.id)
-  const students = event.registrationMode === 'public' ? [] : actor.portal ? actor.student ? [actor.student] : [] : await db.query.students.findMany({ where: and(eq(tables.students.organizationId, actor.organizationId), actor.dojoIds === null ? undefined : actor.dojoIds.length ? inArray(tables.students.dojoId, actor.dojoIds) : eq(tables.students.id, -1)) })
+  const students = actor.portal ? actor.student ? [actor.student] : [] : await db.query.students.findMany({ where: and(eq(tables.students.organizationId, actor.organizationId), actor.dojoIds === null ? undefined : actor.dojoIds.length ? inArray(tables.students.dojoId, actor.dojoIds) : eq(tables.students.id, -1)), with: { currentBeltRank: true } })
   const studentIds = students.map(student => student.id)
   const guardians = studentIds.length ? await db.select().from(tables.guardians).where(inArray(tables.guardians.studentId, studentIds)) : []
   const requests = manager ? await db.select().from(tables.eventRegistrationRequests).where(eq(tables.eventRegistrationRequests.eventId, id)).orderBy(desc(tables.eventRegistrationRequests.id)) : []
@@ -93,6 +140,7 @@ export async function getEventDetail(actor: Actor, id: number) {
   const active = bookings.filter(booking => reservingStatuses.includes(booking.status as 'pending'))
   return {
     event: manager ? event : publicEvent(event), canManage: manager, portal: actor.portal,
+    registrationPackages: event.registrationForms.filter(form => form.enabled).map(formSnapshot),
     occupancy: eventOccupancy(bookings),
     bookings: allowed.map(booking => ({ ...booking, balance: bookingBalance(booking, ledger), paymentStatus: bookingPaymentStatus(booking, ledger), missing: bookingMissingDetails(booking) })),
     ledger: manager ? ledger : ledger.filter(row => row.bookingId && bookingIds.includes(row.bookingId)).map(({ createdBy: _actor, requestKey: _key, ...row }) => row),
@@ -100,13 +148,15 @@ export async function getEventDetail(actor: Actor, id: number) {
     activity: manager ? await db.select().from(tables.eventActivity).where(eq(tables.eventActivity.eventId, id)).orderBy(desc(tables.eventActivity.id)).limit(100) : [],
     registrationRequests: requests, invitation,
     registrationSummary: manager ? { submitted: requests.filter(request => request.status === 'submitted').length, approved: requests.filter(request => request.status === 'approved').length, rejected: requests.filter(request => request.status === 'rejected').length, enrolledStudents: eventOccupancy(bookings).students, internalStudents: active.filter(booking => booking.studentId !== null).reduce((sum, booking) => sum + booking.attendees.filter(person => person.type === 'student').length, 0), guestStudents: active.filter(booking => booking.studentId === null).reduce((sum, booking) => sum + booking.attendees.filter(person => person.type === 'student').length, 0), waitlistedStudents: bookings.filter(booking => booking.status === 'waitlisted').reduce((sum, booking) => sum + booking.attendees.filter(person => person.type === 'student').length, 0), parents: eventOccupancy(bookings).parents, paidBookings: active.filter(booking => bookingPaymentStatus(booking, ledger) === 'paid').length, partPaidBookings: active.filter(booking => bookingPaymentStatus(booking, ledger) === 'part_paid').length, pendingFeeBookings: active.filter(booking => bookingPaymentStatus(booking, ledger) === 'pending').length } : null,
-    students: students.filter(student => student.status === 'active' && (!event.dojoIds.length || (student.dojoId && event.dojoIds.includes(student.dojoId)))).map(student => ({ id: student.id, name: `${student.firstName} ${student.lastName}`, phone: student.phone || '', dojoId: student.dojoId, membershipNumber: student.membershipNumber || '', dateOfBirth: student.dateOfBirth?.toISOString().slice(0, 10) || null, emergencyContact: student.emergencyContact || '', emergencyPhone: student.emergencyPhone || '', guardians: guardians.filter(guardian => guardian.studentId === student.id).map(guardian => ({ id: guardian.id, name: guardian.name, relationship: guardian.relationship, phone: guardian.phone || '', email: guardian.email || '' })) })),
+    students: students.filter(student => student.status === 'active' && studentCanAttendEvent(actor, event, student.dojoId) && (event.registrationMode !== 'public' || canManageStudentFees(actor, student.dojoId))).map(student => ({ id: student.id, name: `${student.firstName} ${student.lastName}`, phone: student.phone || '', dojoId: student.dojoId, avatar: student.avatar || '', currentGrade: 'currentBeltRank' in student ? (student.currentBeltRank as { name: string } | null)?.name || '' : '', membershipNumber: student.membershipNumber || '', dateOfBirth: student.dateOfBirth?.toISOString().slice(0, 10) || null, emergencyContact: student.emergencyContact || '', emergencyPhone: student.emergencyPhone || '', guardians: guardians.filter(guardian => guardian.studentId === student.id).map(guardian => ({ id: guardian.id, name: guardian.name, relationship: guardian.relationship, phone: guardian.phone || '', email: guardian.email || '' })) })),
   }
 }
 
 export async function saveEvent(actor: Actor, input: unknown, id?: number) {
   const body = validate(eventSchema, input)
-  if (!id && !canManageEvent(actor, body)) return fail('Only organization administrators can create public events', 403)
+  if (body.scopeNodeId && body.scopeDojoId) return fail('Choose one organizing territory')
+  if (!canManageEvent(actor, body)) return fail('Choose an organizing territory within your management scope', 403)
+  if ((body.scopeNodeId && !actor.nodes?.some(node => node.id === body.scopeNodeId)) || (body.scopeDojoId && !actor.locations?.some(location => location.id === body.scopeDojoId))) return fail('Invalid organizing territory', 403)
   if (body.dojoIds.length) {
     const dojos = await db.select({ id: tables.dojos.id }).from(tables.dojos).where(and(eq(tables.dojos.organizationId, actor.organizationId), inArray(tables.dojos.id, body.dojoIds)))
     if (new Set(body.dojoIds).size !== dojos.length) return fail('Invalid dojo selection')
@@ -115,6 +165,7 @@ export async function saveEvent(actor: Actor, input: unknown, id?: number) {
     if (id) {
       const previous = await eventRecord(actor, id, tx, true)
       if (!canManageEvent(actor, previous)) return fail('You cannot manage this event', 403)
+      if ((body.scopeNodeId || null) !== previous.scopeNodeId || (body.scopeDojoId || null) !== previous.scopeDojoId) return fail('The organizing territory is fixed. Create another event for a different territory.')
       if (body.registrationMode !== previous.registrationMode && (input as Record<string, unknown>)?.registrationMode !== undefined) return fail('The registration mode cannot change after an event is created')
       body.registrationMode = previous.registrationMode === 'public' ? 'public' : 'linked'
       if ((input as Record<string, unknown>)?.transportProvided === undefined) body.transportProvided = previous.transportProvided
@@ -148,13 +199,19 @@ export async function saveEvent(actor: Actor, input: unknown, id?: number) {
   })
 }
 
-export async function deleteUnusedEvent(actor: Actor, id: number) {
+export async function deleteEvent(actor: Actor, id: number) {
   return db.transaction(async tx => {
     const event = await eventRecord(actor, id, tx, true)
-    if (!canManageEvent(actor, event)) return fail('Only event managers can delete an unused event', 403)
+    if (!canManageEvent(actor, event)) return fail('Only event managers within the organizing territory can delete this event', 403)
     const { bookings, costs, ledger } = await records(id, tx)
     const [request] = await tx.select({ id: tables.eventRegistrationRequests.id }).from(tables.eventRegistrationRequests).where(eq(tables.eventRegistrationRequests.eventId, id)).limit(1)
-    if (bookings.length || costs.length || ledger.length || request) return fail('This event has registration or financial history. Cancel it instead of deleting it.', 409)
+    if (bookings.length || costs.length || ledger.length || request) {
+      if (event.status !== 'cancelled') return fail('This event has registration or financial history. Cancel it before deleting it.', 409)
+      if (bookings.some(booking => booking.status !== 'cancelled')) return fail('Cancel each booking before deleting the event', 409)
+      await tx.update(tables.campEvents).set({ deletedAt: new Date(), updatedAt: new Date(), publicRegistrationEnabled: false, publicRegistrationToken: null, registrationForms: event.registrationForms.map(form => ({ ...form, enabled: false })) }).where(eq(tables.campEvents.id, id))
+      await audit(tx, actor, id, 'event.deleted', `${event.name}: removed from Events & camps; registration and financial history retained`)
+      return { deleted: true }
+    }
     await tx.delete(tables.campEvents).where(eq(tables.campEvents.id, id))
     return { deleted: true }
   })
@@ -179,7 +236,7 @@ function normalizeAttendees(input: { id?: string, type: 'student' | 'parent', un
   if (new Set(result.map(person => person.id)).size !== result.length) return fail('Duplicate attendee')
   return result
 }
-function automaticStatus(event: Camp, booking: Booking, ledger: typeof tables.eventLedger.$inferSelect[]) {
+export function automaticStatus(event: Camp, booking: Booking, ledger: typeof tables.eventLedger.$inferSelect[]) {
   if (event.status === 'completed') return booking.status
   if (['cancelled', 'waitlisted'].includes(booking.status)) return booking.status
   if (bookingMissingDetails(booking).length) return 'provisional'
@@ -189,20 +246,45 @@ function automaticStatus(event: Camp, booking: Booking, ledger: typeof tables.ev
   return booking.status === 'confirmed' && event.confirmationRule === 'staff' ? 'confirmed' : 'pending'
 }
 
-type BookingInput = z.output<typeof bookingSchema>
+type BookingInput = Omit<z.output<typeof bookingSchema>, 'answers'> & { answers?: z.output<typeof bookingSchema>['answers'] }
 async function createEventBookingInTx(tx: Tx, actor: Actor, id: number, body: BookingInput, priceSnapshot?: EventPrices, review = false, termsSnapshot?: string, customAnswers: EventAnswer[] = [], registrationForm: EventRegistrationFormSnapshot | null = null) {
   if (actor.portal && (body.studentId !== actor.studentId || body.discount)) return fail('You can register only your own student', 403)
     const event = await eventRecord(actor, id, tx, true)
-    if (event.registrationMode === 'public') return fail('Use the event invitation and public registration form for this event', 409)
+    if (event.registrationMode === 'public' && (actor.portal || !actor.manager)) return fail('A location administrator must register this student', 403)
+    if (event.registrationMode === 'linked' && body.attendees.length > 3) return fail('A legacy booking supports one student and up to two parents')
     const { bookings, ledger } = await records(id, tx)
     const prior = bookings.find(booking => booking.requestKey === body.requestKey)
     if (prior) { if (!ownsBooking(actor, prior)) return fail('Booking not found', 404); return prior }
     if (!visible(actor, event) || (review ? !['open', 'closed'].includes(event.status) : event.status !== 'open' || today() > event.registrationDeadline)) return fail('Registration is closed')
-    const student = await tx.query.students.findFirst({ where: and(eq(tables.students.id, body.studentId), eq(tables.students.organizationId, actor.organizationId)) })
-    if (!student || student.status !== 'active' || (!actor.portal && actor.dojoIds !== null && (!student.dojoId || !actor.dojoIds.includes(student.dojoId))) || (event.dojoIds.length && (!student.dojoId || !event.dojoIds.includes(student.dojoId)))) return fail('Student is not eligible or outside your access', 403)
+    const student = await tx.query.students.findFirst({ where: and(eq(tables.students.id, body.studentId), eq(tables.students.organizationId, actor.organizationId)), with: { currentBeltRank: true } })
+    if (!student || student.status !== 'active' || (!actor.portal && actor.dojoIds !== null && (!student.dojoId || !actor.dojoIds.includes(student.dojoId))) || !studentCanAttendEvent(actor, event, student.dojoId)) return fail('Student is not eligible or outside your access', 403)
+    if (event.registrationMode === 'public' && !canManageStudentFees(actor, student.dojoId)) return fail('Student is outside your financial management scope', 403)
+    if (event.registrationMode === 'public') {
+      if (body.eventVersion && body.eventVersion !== event.updatedAt.toISOString()) return fail('The event rates or terms changed. Reload the booking form before registering.', 409)
+      if (!body.consent.accepted || !body.consent.name || !body.consent.phone || !body.contactName || !body.contactPhone) return fail('Complete contact details and participation consent')
+      if (event.formSettings.requirePhoto && !student.avatar) return fail('Add the student photograph to their profile before registering')
+      if (!student.dateOfBirth) return fail('Add the student birth date to their profile before registering')
+      customAnswers = validateEventAnswers(event.formSettings, body.answers || {})
+      const selected = body.registrationFormId ? event.registrationForms.find(form => form.id === body.registrationFormId && form.enabled) : null
+      if (body.registrationFormId && !selected) return fail('This fee package is no longer available')
+      if (selected) { priceSnapshot = formPrices(selected); registrationForm = formSnapshot(selected) }
+      for (const person of body.attendees) {
+        if (selected) { person.transportOut = selected.includesTransportOut; person.transportReturn = selected.includesTransportReturn; person.accommodation = selected.includesAccommodation }
+        if (selected && person.type === 'parent') {
+          if (person.underFive && !person.dateOfBirth) return fail('Enter the accompanying child birth date for the under-five concession')
+          if (person.dateOfBirth && person.dateOfBirth > today()) return fail('An attendee birth date cannot be in the future')
+          person.underFive = !!person.dateOfBirth && tournamentAge(person.dateOfBirth, event.startDate) < 5
+        }
+        if (person.type === 'student') { person.dateOfBirth = student.dateOfBirth.toISOString().slice(0, 10); person.currentGrade = student.currentBeltRank?.name || ''; person.membershipNumber = student.membershipNumber || '' }
+        if (person.type === 'student' && selected && !person.currentGrade) return fail('Add the student current belt before registering for this fee package')
+      }
+    }
     if (body.discount && !canManageEvent(actor, event)) return fail('Only event managers can discount bookings', 403)
     if (bookings.some(booking => booking.studentId === student.id && booking.status !== 'cancelled')) return fail('This student already has an active booking', 409)
+    const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
+    if (bookings.some(booking => booking.studentId === null && booking.status !== 'cancelled' && booking.attendees.some(person => person.type === 'student' && normalize(person.name) === normalize(`${student.firstName} ${student.lastName}`) && (person.dateOfBirth || booking.guestProfile?.dateOfBirth) === student.dateOfBirth?.toISOString().slice(0, 10)))) return fail('This student has a public registration. Link its booking reference from the student profile instead of registering again.', 409)
     const attendees = normalizeAttendees(body.attendees, student, [], actor.portal)
+    for (const person of attendees) if (person.type === 'student') person.photoPath = student.avatar || undefined
     if (!registrationForm && attendees.some(person => person.underFive)) return fail('The under-five concession is not available on this event')
     if (!event.transportProvided && attendees.some(attendeeRequestsTransport)) return fail('Transport is not provided for this event')
     const prices = priceSnapshot || event.prices
@@ -404,7 +486,7 @@ export async function addEventCost(actor: Actor, id: number, input: unknown) {
 export async function updateEventCost(actor: Actor, id: number, costId: number, input: unknown) {
   const changes = validate(costUpdateSchema, typeof input === 'string' ? { status: input } : input)
   return db.transaction(async tx => {
-    const event = await eventRecord(actor, id, tx, true)
+    const event = await eventRecord(actor, id, tx, true, true)
     if (!canManageEvent(actor, event)) return fail('Only event managers can change costs', 403)
     const { costs, ledger } = await records(id, tx)
     const cost = costs.find(row => row.id === costId)
@@ -420,11 +502,16 @@ export async function updateEventCost(actor: Actor, id: number, costId: number, 
 }
 
 export async function addEventTransaction(actor: Actor, id: number, input: unknown) {
-  const body = validate(ledgerSchema, input)
-  return db.transaction(async tx => {
-    const event = await eventRecord(actor, id, tx, true)
-    if (!canManageEvent(actor, event)) return fail('Only event managers can record financial transactions', 403)
+  return db.transaction(tx => addEventTransactionInTx(tx, actor, id, input))
+}
+
+export async function addEventTransactionInTx(tx: Tx, actor: Actor, id: number, input: unknown, collectingStudentId?: number) {
+    const body = validate(ledgerSchema, input)
+    const event = await eventRecord(actor, id, tx, true, true)
     const { bookings, ledger, costs } = await records(id, tx)
+    const collectingStudent = collectingStudentId ? await tx.query.students.findFirst({ where: and(eq(tables.students.id, collectingStudentId), eq(tables.students.organizationId, actor.organizationId)) }) : null
+    const studentCollection = collectingStudent && !actor.portal && canManageStudentFees(actor, collectingStudent.dojoId) && ['payment', 'refund'].includes(body.kind) && bookings.some(booking => booking.id === body.bookingId && booking.studentId === collectingStudentId)
+    if (!canManageEvent(actor, event) && !studentCollection) return fail('Only event managers can record financial transactions', 403)
     const prior = ledger.find(row => row.requestKey === body.requestKey)
     if (prior) return prior
     if (body.tax > body.amount || (!['income', 'income_refund'].includes(body.kind) && body.tax)) return fail('Tax must be included in income and cannot exceed the total')
@@ -455,5 +542,4 @@ export async function addEventTransaction(actor: Actor, id: number, input: unkno
     if (booking) await tx.update(tables.eventBookings).set({ status: automaticStatus(event, booking, [...ledger, saved!]), version: booking.version + 1, updatedAt: new Date() }).where(eq(tables.eventBookings.id, booking.id))
     await audit(tx, actor, id, `finance.${body.kind}`, `${saved!.receiptNumber}: ${body.amount}; ${body.description}`, booking?.id)
     return saved
-  })
 }

@@ -3,6 +3,7 @@
     <template #header><h3 class="font-semibold">{{ initial ? 'Event settings' : 'Create an event' }}</h3></template>
     <form class="event-form space-y-6" @submit.prevent="save">
       <UAlert v-if="error" color="error" :title="error" />
+      <UFormField label="Organizing territory" required help="Administrators of this territory and its parent territories can manage the event."><USelect v-model="organizingScope" :items="scopeData?.scopeOptions || []" :disabled="!!initial" required class="w-full" /></UFormField>
       <div class="grid gap-4 sm:grid-cols-2">
         <label class="sm:col-span-2">Event name<input v-model="form.name" required maxlength="250"></label>
         <label>Venue<input v-model="form.venue" maxlength="1000"></label>
@@ -13,7 +14,7 @@
         <label>Attendee details deadline<input v-model="form.detailsDeadline" type="date" :max="form.startDate"></label>
         <label class="sm:col-span-2">Description and inclusions<textarea v-model="form.description" rows="3" maxlength="10000" placeholder="Training, meals, accommodation, itinerary…" /></label>
       </div>
-      <UAlert v-if="form.registrationMode === 'public'" color="info" title="Organization event" description="Share one invitation and registration link with anyone. Participants and payments stay in this event; no dojo student or guardian record is created." />
+      <UAlert v-if="form.registrationMode === 'public'" color="info" title="Public registration" description="Share event invitations with participants. Registered students can also book and pay from their student profile." />
       <fieldset class="rounded-xl border border-slate-200 p-4 dark:border-slate-800"><legend class="px-2 font-semibold">Travel arrangements</legend><label class="flex items-center gap-2"><input v-model="form.transportProvided" type="checkbox">Organization provides transport</label><p class="mt-2 text-sm text-slate-500">When unchecked, students and parents arrange their own travel. Bus choices, prices and capacities are hidden from registration.</p></fieldset>
       <fieldset v-if="form.registrationMode === 'linked'"><legend class="mb-2 font-semibold">Eligible dojos</legend><p class="mb-3 text-sm text-slate-500">Legacy linked event. Scope is fixed after the first booking.</p><div class="flex flex-wrap gap-4"><label v-for="dojo in dojos || []" :key="dojo.id" class="flex items-center gap-2"><input v-model="form.dojoIds" type="checkbox" :value="dojo.id">{{ dojo.name }}</label></div></fieldset>
       <fieldset><legend class="mb-3 font-semibold">Capacity <span class="text-sm font-normal text-slate-500">— 0 means unlimited</span></legend><div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><label v-for="field in visibleCapacities" :key="field.key">{{ field.label }}<input v-model.number="form[field.key]" type="number" min="0" max="100000" required></label></div></fieldset>
@@ -32,6 +33,8 @@
 import { defaultEventFormSettings } from '#shared/types/events'
 const props = defineProps<{ initial?: any, currency: string }>()
 const emit = defineEmits(['saved', 'cancel'])
+const { data: scopeData } = await useFetch<any>('/api/events')
+const organizingScope = ref(props.initial?.scopeNodeId ? `node:${props.initial.scopeNodeId}` : props.initial?.scopeDojoId ? `dojo:${props.initial.scopeDojoId}` : props.initial ? 'organization' : scopeData.value?.scopeOptions?.[0]?.value || '')
 const { data: dojos } = await useFetch<any[]>('/api/dojos', { immediate: props.initial?.registrationMode === 'linked' })
 const form = reactive<any>(props.initial ? structuredClone(toRaw(props.initial)) : { name: '', description: '', venue: '', startDate: '', endDate: '', registrationDeadline: '', detailsDeadline: '', status: 'draft', registrationMode: 'public', transportProvided: false, dojoIds: [], capacity: 0, bedCapacity: 0, outboundCapacity: 0, returnCapacity: 0, prices: { student: 0, parent: 0, transportOut: 0, transportReturn: 0, accommodation: 0, taxBps: 0 }, confirmationRule: 'staff', deposit: 0, terms: '', instructions: '', fixedBudget: 0, perPersonBudget: 0, overheadBudget: 0, formSettings: structuredClone(defaultEventFormSettings) })
 form.formSettings ||= structuredClone(defaultEventFormSettings)
@@ -50,6 +53,9 @@ async function save() {
   saving.value = true; error.value = ''
   try {
     const body = { ...form, detailsDeadline: form.detailsDeadline || null, prices: { ...form.prices, taxBps: Math.round(taxPercent.value * 100) } }
+    if (!organizingScope.value) throw new Error('Choose an organizing territory')
+    body.scopeNodeId = organizingScope.value.startsWith('node:') ? Number(organizingScope.value.slice(5)) : null
+    body.scopeDojoId = organizingScope.value.startsWith('dojo:') ? Number(organizingScope.value.slice(5)) : null
     for (const field of prices) body.prices[field.key] = Math.round(Number(form.prices[field.key]) * 100)
     for (const key of ['deposit', 'fixedBudget', 'perPersonBudget', 'overheadBudget']) body[key] = Math.round(Number(form[key]) * 100)
     const result = await $fetch<any>(props.initial ? `/api/events/${props.initial.id}` : '/api/events', { method: props.initial ? 'PATCH' : 'POST', body })

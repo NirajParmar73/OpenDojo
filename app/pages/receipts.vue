@@ -12,6 +12,11 @@
       </div>
     </section>
 
+    <UCard v-if="collectionReceipts?.length" class="mb-6">
+      <template #header><h3 class="font-semibold">Combined collection receipts</h3></template>
+      <div v-for="receipt in collectionReceipts" :key="receipt.id" class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 py-4 last:border-0 dark:border-slate-800"><div><p class="font-medium">{{ receipt.receiptNumber }} · {{ formatCurrency(receipt.amount) }}</p><p class="text-sm text-slate-500">{{ receipt.firstName }} {{ receipt.lastName }} · {{ receipt.receivedOn }}</p></div><div class="flex gap-2"><UButton :href="`/api/fee-collections/${receipt.id}/receipt`" external size="xs" variant="soft">PDF</UButton><UButton v-if="canRefund" size="xs" color="neutral" variant="outline" @click="openReceiptEditor(receipt.studentId, undefined, receipt.id)">Edit / Add fees / Refund</UButton></div></div>
+    </UCard>
+    <UModal v-model:open="receiptEditorOpen" title="Receipt fees and collections" description="Add outstanding fees, correct charge details, or record a further payment."><template #body><StudentFeeCollection v-if="receiptEditor" :key="`${receiptEditor.studentId}-${receiptEditor.paymentId}-${receiptEditor.collectionId}`" :student-id="receiptEditor.studentId" :source-payment-id="receiptEditor.paymentId" :source-collection-id="receiptEditor.collectionId" @saved="refresh(); refreshCollections()" /></template></UModal>
     <UCard>
       <div v-if="pending" class="space-y-3"><USkeleton v-for="item in 6" :key="item" class="h-14" /></div>
       <UAlert v-else-if="error" color="error" title="Could not load recent receipts" description="Please try again." />
@@ -28,7 +33,7 @@
                 <td class="px-3 py-4 text-slate-600 dark:text-slate-300">{{ receipt.feePlanName }}</td>
                 <td class="px-3 py-4 text-slate-600 dark:text-slate-300">{{ formatDate(receipt.paymentDate) }}</td>
                 <td class="px-3 py-4"><p class="font-medium">{{ formatCurrency(receipt.amount) }}</p><p v-if="receipt.refundedAmount" class="mt-1 text-xs text-red-600">Refunded {{ formatCurrency(receipt.refundedAmount) }} · Net {{ formatCurrency(receipt.refundableAmount) }}</p></td>
-                <td class="px-3 py-4"><div class="flex justify-end gap-1"><UButton :href="`/api/payments/${receipt.id}/receipt`" external size="xs" color="primary" variant="soft" icon="i-lucide-download">PDF</UButton><UButton v-if="canRefund && receipt.refundableAmount > 0" size="xs" color="error" variant="soft" icon="i-lucide-undo-2" @click="toggleRefund(receipt)">Refund</UButton></div></td>
+                <td class="px-3 py-4"><div class="flex justify-end gap-1"><UButton :href="`/api/payments/${receipt.id}/receipt`" external size="xs" color="primary" variant="soft" icon="i-lucide-download">PDF</UButton><UButton v-if="canRefund" size="xs" color="neutral" variant="outline" @click="openReceiptEditor(receipt.student.id, receipt.id)">Edit / Add fees</UButton><UButton v-if="canRefund && receipt.refundableAmount > 0" size="xs" color="error" variant="soft" icon="i-lucide-undo-2" @click="toggleRefund(receipt)">Refund</UButton></div></td>
               </tr>
               <tr v-if="receipt.refunds.length || refundingPaymentId === receipt.id" class="border-b border-slate-100 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/40">
                 <td colspan="6" class="px-5 py-4">
@@ -68,6 +73,10 @@ type Refund = { id: number, amount: number, tuitionAmount: number, refundNumber:
 type Receipt = { id: number, receiptNumber: string, amount: number, tuitionAmount: number, refundedAmount: number, refundedTuitionAmount: number, refundableAmount: number, refundableTuitionAmount: number, paymentDate: string, feePlanName: string, refunds: Refund[], student: { id: number, name: string, dojoName: string } }
 const { user } = useUserSession()
 const { data: receipts, pending, error, refresh } = await useFetch<Receipt[]>('/api/payments/recent')
+const { data: collectionReceipts, refresh: refreshCollections } = await useFetch('/api/fee-collections')
+const receiptEditorOpen = ref(false)
+const receiptEditor = ref<{ studentId: number, paymentId?: number, collectionId?: number } | null>(null)
+function openReceiptEditor(studentId: number, paymentId?: number, collectionId?: number) { receiptEditor.value = { studentId, paymentId, collectionId }; receiptEditorOpen.value = true }
 const { data: organization } = await useFetch<{ currency?: string }>('/api/organization/settings')
 const { data: profile } = await useFetch<{ assignments?: Array<{ role: string }> }>('/api/user/profile')
 const toast = useToast()

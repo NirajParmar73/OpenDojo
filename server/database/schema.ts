@@ -1,7 +1,8 @@
 // server/database/schema.ts
 import { check, index, pgTable, uniqueIndex, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { relations, sql } from 'drizzle-orm'
-import type { EventAnswer, EventAttendee, EventConsent, EventFormSettings, EventGuestProfile, EventPrices, EventRegistrationForm, EventRegistrationFormSnapshot } from '../../shared/types/events'
+import type { EventAdditionalFee, EventAnswer, EventAttendee, EventConsent, EventFormSettings, EventGuestProfile, EventPrices, EventRegistrationForm, EventRegistrationFormSnapshot } from '../../shared/types/events'
+import type { AdditionalFeeType, CollectionAllocation, PaymentFeeItem } from '../../shared/types/finance'
 import { defaultEventFormSettings } from '../../shared/types/events'
 
 // ---------- TABLE DEFINITIONS (all tables first) ----------
@@ -660,6 +661,7 @@ export const feePlans = pgTable('fee_plans', (t) => ({
   id: t.serial('id').primaryKey(),
   organizationId: t.integer('organization_id').references(() => organizations.id, { onDelete: 'cascade' }).notNull(),
   name: t.text().notNull(),
+  category: t.text().$type<AdditionalFeeType>().notNull().default('tuition'),
   amount: t.integer('amount').notNull(), // in smallest currency unit (e.g., paisa for INR)
   frequency: t.text({ enum: ['monthly', 'quarterly', 'half-annually', 'annual', 'one-time'] }).default('monthly'),
   dojoId: t.integer('dojo_id').references(() => dojos.id, { onDelete: 'set null' }),
@@ -711,11 +713,8 @@ export const payments = pgTable('payments', (t) => ({
   // The total received can include one-off charges. Keep the tuition portion
   // separate so add-ons never reduce the recurring fee-plan balance.
   tuitionAmount: t.integer('tuition_amount'),
-  feeItems: t.jsonb('fee_items').$type<Array<{
-    type: 'grading_exam' | 'miscellaneous'
-    label: string
-    amount: number
-  }>>().notNull().default([]),
+  feeItems: t.jsonb('fee_items').$type<PaymentFeeItem[]>().notNull().default([]),
+  collectionId: t.integer('collection_id').references((): AnyPgColumn => feeCollections.id, { onDelete: 'no action' }),
   discountAmount: t.integer('discount_amount').notNull().default(0),
   paymentDate: t.timestamp({ withTimezone: true }).$defaultFn(() => new Date()).notNull(),
   billingPeriod: t.text('billing_period'), // YYYY-MM start month; coverage range comes from the assigned fee plan
@@ -1282,6 +1281,8 @@ export const campEvents = pgTable('camp_events', t => ({
   registrationMode: t.text('registration_mode').notNull().default('linked'),
   transportProvided: t.boolean('transport_provided').notNull().default(true),
   dojoIds: t.jsonb('dojo_ids').$type<number[]>().notNull().default([]),
+  scopeNodeId: t.integer('scope_node_id').references(() => hierarchyNodes.id, { onDelete: 'no action' }),
+  scopeDojoId: t.integer('scope_dojo_id').references(() => dojos.id, { onDelete: 'no action' }),
   capacity: t.integer().notNull().default(0), bedCapacity: t.integer('bed_capacity').notNull().default(0), outboundCapacity: t.integer('outbound_capacity').notNull().default(0), returnCapacity: t.integer('return_capacity').notNull().default(0),
   prices: t.jsonb().$type<EventPrices>().notNull(), currency: t.text().notNull(),
   confirmationRule: t.text('confirmation_rule').notNull().default('staff'), deposit: t.integer().notNull().default(0),
@@ -1292,6 +1293,7 @@ export const campEvents = pgTable('camp_events', t => ({
   publicRegistrationToken: t.text('public_registration_token').unique(),
   publicRegistrationEnabled: t.boolean('public_registration_enabled').notNull().default(false),
   registrationForms: t.jsonb('registration_forms').$type<EventRegistrationForm[]>().notNull().default([]),
+  deletedAt: t.timestamp('deleted_at', { withTimezone: true }),
   createdAt: t.timestamp('created_at', { withTimezone: true }).notNull().defaultNow(), updatedAt: t.timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }), table => [index('camp_events_org_idx').on(table.organizationId), check('camp_events_status_check', sql`${table.status} IN ('draft','open','closed','completed','cancelled')`), check('camp_events_registration_mode_check', sql`${table.registrationMode} IN ('public','linked')`)])
 
@@ -1306,6 +1308,7 @@ export const eventBookings = pgTable('event_bookings', t => ({
   emergencyName: t.text('emergency_name').notNull().default(''), emergencyPhone: t.text('emergency_phone').notNull().default(''),
   attendees: t.jsonb().$type<EventAttendee[]>().notNull(), prices: t.jsonb().$type<EventPrices>().notNull(),
   registrationForm: t.jsonb('registration_form').$type<EventRegistrationFormSnapshot | null>(),
+  additionalFees: t.jsonb('additional_fees').$type<EventAdditionalFee[]>().notNull().default([]),
   consent: t.jsonb().$type<EventConsent>().notNull(), discount: t.integer().notNull().default(0),
   customAnswers: t.jsonb('custom_answers').$type<EventAnswer[]>().notNull().default([]),
   cancellationFee: t.integer('cancellation_fee').notNull().default(0), notes: t.text().notNull().default(''),
@@ -1388,3 +1391,38 @@ export const eventInvitations = pgTable('event_invitations', t => ({
   uploadedBy: t.integer('uploaded_by').references(() => users.id, { onDelete: 'set null' }),
   uploadedAt: t.timestamp('uploaded_at', { withTimezone: true }).notNull().defaultNow(),
 }))
+
+// Collection receipts combine existing tuition cash entries and event ledger
+// entries. Cash remains in its original ledger and is never duplicated here.
+export const feeCollections = pgTable('fee_collections', t => ({
+  id: t.serial().primaryKey(),
+  organizationId: t.integer('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  studentId: t.integer('student_id').notNull().references(() => students.id, { onDelete: 'cascade' }),
+  receiptNumber: t.text('receipt_number').notNull().unique(), requestKey: t.text('request_key').notNull(),
+  amount: t.integer().notNull(), method: t.text().notNull(), receivedOn: t.text('received_on').notNull(),
+  reference: t.text().notNull().default(''), notes: t.text().notNull().default(''),
+  allocations: t.jsonb().$type<CollectionAllocation[]>().notNull().default([]),
+  createdBy: t.integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: t.timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}), table => [uniqueIndex('fee_collections_request_idx').on(table.organizationId, table.requestKey), index('fee_collections_student_idx').on(table.studentId), check('fee_collections_amount_check', sql`${table.amount} > 0`)])
+
+export const studentFeeCharges = pgTable('student_fee_charges', t => ({
+  id: t.serial().primaryKey(), organizationId: t.integer('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+  studentId: t.integer('student_id').notNull().references(() => students.id, { onDelete: 'cascade' }),
+  type: t.text().$type<AdditionalFeeType>().notNull(), label: t.text().notNull(), amount: t.integer().notNull(),
+  feePlanId: t.integer('fee_plan_id').references(() => feePlans.id, { onDelete: 'set null' }),
+  eventBookingId: t.integer('event_booking_id').references(() => eventBookings.id, { onDelete: 'no action' }),
+  sourcePaymentId: t.integer('source_payment_id').references(() => payments.id, { onDelete: 'set null' }),
+  sourceCollectionId: t.integer('source_collection_id').references(() => feeCollections.id, { onDelete: 'set null' }),
+  version: t.integer().notNull().default(1),
+  createdBy: t.integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: t.timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: t.timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}), table => [index('student_fee_charges_student_idx').on(table.studentId), uniqueIndex('student_fee_charges_booking_idx').on(table.eventBookingId).where(sql`${table.eventBookingId} IS NOT NULL`), check('student_fee_charges_amount_check', sql`${table.amount} >= 0`)])
+
+export const studentChargeRevisions = pgTable('student_charge_revisions', t => ({
+  id: t.serial().primaryKey(), chargeId: t.integer('charge_id').notNull().references(() => studentFeeCharges.id, { onDelete: 'cascade' }),
+  version: t.integer().notNull(), label: t.text().notNull(), amount: t.integer().notNull(), reason: t.text().notNull(),
+  actorId: t.integer('actor_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: t.timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}), table => [uniqueIndex('student_charge_revisions_version_idx').on(table.chargeId, table.version)])

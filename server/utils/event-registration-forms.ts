@@ -30,6 +30,7 @@ export async function saveRegistrationForm(actor: Actor, eventId: number, input:
     const [event] = await tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, eventId), eq(tables.campEvents.organizationId, actor.organizationId))).for('update')
     if (!event) throw createError({ statusCode: 404, statusMessage: 'Event not found' })
     if (!canManageEvent(actor, event)) throw createError({ statusCode: 403, statusMessage: 'Only event managers can manage registration forms' })
+    if (event.deletedAt) throw createError({ statusCode: 409, statusMessage: 'This event has been deleted' })
     if (event.registrationMode !== 'public') throw createError({ statusCode: 400, statusMessage: 'Separate registration forms require an organization event' })
     if (form && !event.transportProvided && (form.includesTransportOut || form.includesTransportReturn)) throw createError({ statusCode: 400, statusMessage: 'Transport is not provided for this event' })
     const forms = [...event.registrationForms]

@@ -95,6 +95,11 @@ export default defineEventHandler(async (event) => {
     with: { student: true, refunds: true },
   }) as any[]
   const organizationPayments = payments.filter(payment => payment.student?.organizationId === organizationId && (accessibleDojoIds === null || (payment.student.dojoId !== null && accessibleDojoIds.includes(payment.student.dojoId))) && (!selectedDojoId || payment.student.dojoId === selectedDojoId) && (!selectedProgramId || payment.student.programId === selectedProgramId))
+  const chargeRows = await db.select({ charge: tables.studentFeeCharges, student: tables.students }).from(tables.studentFeeCharges).innerJoin(tables.students, eq(tables.students.id, tables.studentFeeCharges.studentId)).where(eq(tables.studentFeeCharges.organizationId, organizationId))
+  const additionalFeeRecords = chargeRows.filter(({ charge, student }) => !charge.eventBookingId && (accessibleDojoIds === null || (student.dojoId !== null && accessibleDojoIds.includes(student.dojoId))) && (!selectedDojoId || student.dojoId === selectedDojoId) && (!selectedProgramId || student.programId === selectedProgramId)).map(({ charge, student }) => {
+    const paid = organizationPayments.filter(payment => payment.feeItems.some((item: { chargeId?: number }) => item.chargeId === charge.id)).reduce((sum, payment) => sum + netPaymentAmount(payment), 0)
+    return { chargeId: charge.id, studentId: student.id, studentName: `${student.firstName} ${student.lastName}`, label: charge.label, outstanding: Math.max(0, charge.amount - paid) }
+  }).filter(charge => charge.outstanding > 0)
   const expenses = await db.query.expenses.findMany({ where: eq(tables.expenses.organizationId, organizationId) })
   const scopedExpenses = selectedProgramId ? [] : expenses.filter(expense => {
     if (expense.status !== 'paid') return false
@@ -175,6 +180,7 @@ export default defineEventHandler(async (event) => {
     summary: {
       programFiltered: Boolean(selectedProgramId),
       outstandingAmount: records.reduce((sum, record) => sum + record.outstandingAmount, 0),
+      additionalOutstanding: additionalFeeRecords.reduce((sum, record) => sum + record.outstanding, 0),
       overdueAmount: records.filter(record => record.overdue).reduce((sum, record) => sum + record.outstandingAmount, 0),
       pendingStudents: new Set(records.map(record => record.studentId)).size,
       overdueStudents: new Set(records.filter(record => record.overdue).map(record => record.studentId)).size,
@@ -190,6 +196,7 @@ export default defineEventHandler(async (event) => {
       paymentCount: organizationPayments.length,
     },
     records,
+    additionalFeeRecords,
     paymentMethods,
     revenueTrend,
     dojoBreakdown,

@@ -120,6 +120,7 @@
         </UCard>
 
         <div v-if="activeTab === 'fees'" class="space-y-6">
+          <StudentFeeCollection :student-id="studentId" @saved="refreshFeeAssignments(); refreshPayments()" />
           <UCard>
             <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
               <div><p class="text-sm font-semibold text-primary">SHAREABLE RECORD</p><h3 class="mt-1 font-semibold">Fee history statement</h3><p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Download a professional payment history and current balance to share with the student or guardian.</p></div>

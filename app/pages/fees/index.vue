@@ -77,24 +77,9 @@
         </div>
       </UCard>
 
-      <!-- Payments Section -->
+      <StudentFeeCollection :student-id="Number(studentId)" class="mb-6" @saved="loadData" />
       <UCard>
-        <div class="mb-3"><h2 class="text-lg font-semibold">Record payment</h2><p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Record tuition and add one-off charges to the same payment. A receipt is created automatically.</p></div>
-        <form @submit.prevent="recordPayment" class="mb-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <UFormField label="Payment for" required><USelect v-model="paymentForm.assignmentId" :items="assignmentOptions" placeholder="Choose a fee plan" required /></UFormField>
-          <UFormField label="Tuition received" required><UInput v-model.number="paymentForm.amount" type="number" min="0.01" step="0.01" placeholder="0.00" required /></UFormField>
-          <UFormField label="Payment received on" required><UInput v-model="paymentForm.paymentDate" type="date" required /></UFormField>
-          <UFormField label="Fee period begins" required help="The coverage range is calculated from the selected fee plan."><UInput v-model="paymentForm.billingPeriod" type="month" required /></UFormField>
-          <p v-if="selectedAssignment" class="text-sm text-slate-500 dark:text-slate-400 sm:col-span-2 xl:col-span-4">Coverage: <span class="font-medium text-slate-700 dark:text-slate-200">{{ paymentCoverage }}</span></p>
-          <PaymentAdditionalFees v-model="paymentForm.feeItems" class="sm:col-span-2 xl:col-span-4" />
-          <UFormField label="Payment method" required><USelect v-model="paymentForm.method" :items="paymentMethods" class="min-w-40" :ui="{ content: 'min-w-40' }" required /></UFormField>
-          <UFormField label="Reference"><UInput v-model="paymentForm.referenceNumber" placeholder="Optional reference" /></UFormField>
-          <div class="rounded-xl bg-primary/5 p-4 sm:col-span-2 xl:col-span-4">
-            <div class="grid gap-2 text-sm sm:grid-cols-3"><div><p class="text-slate-500">Tuition</p><p class="font-semibold">{{ formatCurrency(toMinor(paymentForm.amount)) }}</p></div><div><p class="text-slate-500">Additional fees</p><p class="font-semibold">{{ formatCurrency(toMinor(additionalFeesTotal)) }}</p></div><div><p class="text-slate-500">Total received</p><p class="text-lg font-semibold text-primary">{{ formatCurrency(paymentTotal) }}</p></div></div>
-          </div>
-          <div class="self-end sm:col-span-2 xl:col-span-4"><UButton type="submit" class="w-full justify-center" icon="i-lucide-circle-check-big" :loading="recordingPayment">Record payment · {{ formatCurrency(paymentTotal) }}</UButton></div>
-        </form>
-
+        <h2 class="mb-4 text-lg font-semibold">Earlier payment receipts</h2>
         <div class="overflow-x-auto">
           <table class="min-w-full divide-y divide-gray-200 text-sm">
             <thead class="bg-gray-50">
@@ -164,7 +149,6 @@ const selectedHierarchyId = ref<number | 'all'>('all')
 const selectedDojoId = ref<number | 'all'>('all')
 const { data: studentDirectory } = await useFetch<any[]>('/api/students')
 const { data: organizationSettings } = await useFetch<{ currency?: string }>('/api/organization/settings')
-const { toMinor } = useMoney(() => organizationSettings.value?.currency)
 
 const toast = useToast()
 const student = ref<any>(null)
@@ -179,7 +163,6 @@ const downloadingReport = ref(false)
 const reportFrom = ref('')
 const reportTo = ref('')
 const today = new Date().toISOString().slice(0, 10)
-const currentMonth = today.slice(0, 7)
 
 const newAssignment = reactive({
   feePlanId: undefined as number | undefined,
@@ -190,24 +173,6 @@ const newAssignment = reactive({
 })
 const savingAssignment = ref(false)
 const editingAssignmentId = ref<number | null>(null)
-
-const paymentForm = reactive({
-  assignmentId: undefined as number | undefined,
-  amount: undefined as number | undefined,
-  paymentDate: today,
-  billingPeriod: currentMonth,
-  method: 'cash',
-  referenceNumber: '',
-  feeItems: [] as Array<{ id: number, type: 'grading_exam' | 'miscellaneous', label: string, amount: number | undefined }>,
-})
-const recordingPayment = ref(false)
-
-const paymentMethods = [
-  { label: 'Cash', value: 'cash' },
-  { label: 'Bank Transfer', value: 'bank_transfer' },
-  { label: 'Card', value: 'card' },
-  { label: 'Other', value: 'other' },
-]
 
 const hierarchyOptions = computed(() => {
   const areas = new Map<number, string>()
@@ -248,23 +213,6 @@ const feePlanOptions = computed(() =>
     .map(plan => ({ ...plan, frequency: feeFrequencyLabel(plan.frequency) }))
     .map(plan => ({ label: `${plan.name} · ${plan.frequency} (${formatCurrency(plan.amount)})`, value: plan.id }))
 )
-const assignmentOptions = computed(() =>
-  assignments.value
-    .filter(assignment => assignment.status === 'active')
-    .map(assignment => ({
-      label: `${assignment.feePlan?.name || 'Fee plan'} · ${formatCurrency(assignment.outstanding || 0)} due`,
-      value: assignment.id,
-    }))
-)
-const selectedAssignment = computed(() => assignments.value.find(assignment => assignment.id === paymentForm.assignmentId))
-const paymentCoverage = computed(() => selectedAssignment.value ? formatFeePeriod(paymentForm.billingPeriod, selectedAssignment.value.feePlan?.frequency) : '')
-const additionalFeesTotal = computed(() => paymentForm.feeItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0))
-const paymentTotal = computed(() => Math.round(((Number(paymentForm.amount) || 0) + additionalFeesTotal.value) * 100))
-watch(() => paymentForm.assignmentId, () => {
-  const outstanding = selectedAssignment.value?.outstanding
-  paymentForm.amount = typeof outstanding === 'number' && outstanding > 0 ? outstanding / 100 : undefined
-})
-
 function formatCurrency(amount: number) { return new Intl.NumberFormat(undefined, { style: 'currency', currency: organizationSettings.value?.currency || 'USD' }).format(amount / 100) }
 function completedRefunds(payment: any) { return (payment.refunds || []).filter((refund: any) => refund.status === 'completed') }
 function completedRefundTotal(payment: any) { return completedRefunds(payment).reduce((sum: number, refund: any) => sum + refund.amount, 0) }
@@ -277,19 +225,6 @@ function formatDate(ts: number) {
 function ordinal(day: number) {
   if (day % 100 >= 11 && day % 100 <= 13) return 'th'
   return ({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[day % 10] || 'th'
-}
-
-function formatFeePeriod(startMonth: string, frequency?: string) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth)) return 'Choose a valid start month'
-  const year = Number(startMonth.slice(0, 4))
-  const month = Number(startMonth.slice(5, 7))
-  const start = new Date(year, month - 1, 1)
-  const monthLabel = (date: Date) => date.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
-  if (frequency === 'one-time') return `One-time charge in ${monthLabel(start)}`
-  const months = frequency === 'quarterly' ? 3 : frequency === 'annual' ? 12 : 1
-  if (months === 1) return monthLabel(start)
-  const end = new Date(year, month + months - 2, 1)
-  return `${monthLabel(start)} – ${monthLabel(end)}`
 }
 
 async function loadData() {
@@ -383,52 +318,6 @@ async function endAssignment(assignmentId: number) {
     await loadData()
   } catch (err: any) {
     toast.add({ color: 'error', title: 'Could not end fee plan', description: apiErrorMessage(err) })
-  }
-}
-
-async function recordPayment() {
-  if (!paymentForm.assignmentId || !paymentForm.amount || !paymentForm.paymentDate || !paymentForm.billingPeriod) {
-    toast.add({ color: 'warning', title: 'Fee assignment, amount, payment date, and fee-period start are required' })
-    return
-  }
-  if (paymentForm.feeItems.some(item => !item.label.trim() || !item.amount || item.amount <= 0)) {
-    toast.add({ color: 'warning', title: 'Complete each additional fee' })
-    return
-  }
-  recordingPayment.value = true
-  try {
-    const tuitionAmount = Math.round(paymentForm.amount * 100)
-    const feeItems = paymentForm.feeItems.map(item => ({
-      type: item.type,
-      label: item.label.trim(),
-      amount: Math.round(Number(item.amount) * 100),
-    }))
-    await $fetch(`/api/students/${studentId.value}/payments`, {
-      method: 'POST' as any,
-      body: {
-        amount: tuitionAmount + feeItems.reduce((sum, item) => sum + item.amount, 0),
-        tuitionAmount,
-        feeItems,
-        assignmentId: paymentForm.assignmentId,
-        paymentDate: paymentForm.paymentDate,
-        billingPeriod: paymentForm.billingPeriod,
-        method: paymentForm.method,
-        referenceNumber: paymentForm.referenceNumber || undefined,
-      },
-    })
-    toast.add({ color: 'success', title: 'Payment recorded' })
-    await loadData()
-    paymentForm.assignmentId = undefined
-    paymentForm.amount = undefined
-    paymentForm.paymentDate = today
-    paymentForm.billingPeriod = currentMonth
-    paymentForm.method = 'cash'
-    paymentForm.referenceNumber = ''
-    paymentForm.feeItems = []
-  } catch (err: any) {
-    toast.add({ color: 'error', title: 'Payment failed', description: apiErrorMessage(err) })
-  } finally {
-    recordingPayment.value = false
   }
 }
 

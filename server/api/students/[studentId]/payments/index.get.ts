@@ -1,5 +1,6 @@
 import { db, tables } from '../../../../utils/database'
 import { eq, and } from 'drizzle-orm'
+import { getAccessibleDojoIds } from '../../../../utils/permissions'
 
 export default defineEventHandler(async (event) => {
   const session = await getUserSession(event)
@@ -27,6 +28,12 @@ export default defineEventHandler(async (event) => {
   if (!student) {
     throw createError({ statusCode: 404, statusMessage: 'Student not found' })
   }
+  if (session.user.role === 'student') {
+    if (Number((session.user as unknown as { studentId?: number }).studentId) !== student.id) throw createError({ statusCode: 403, statusMessage: 'Access denied' })
+  } else {
+    const ids = await getAccessibleDojoIds(session.user.id, orgId)
+    if (ids !== null && (student.dojoId === null || !ids.includes(student.dojoId))) throw createError({ statusCode: 403, statusMessage: 'Access denied' })
+  }
 
   const payments = await db.query.payments.findMany({
     where: eq(tables.payments.studentId, Number(studentId)),
@@ -39,5 +46,5 @@ export default defineEventHandler(async (event) => {
     orderBy: (p, { desc }) => [desc(p.paymentDate)],
   })
 
-  return payments
+  return payments.filter(payment => !payment.collectionId)
 })

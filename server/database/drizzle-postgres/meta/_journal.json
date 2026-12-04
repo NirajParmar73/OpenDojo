@@ -316,6 +316,27 @@
       "when": 1793536689192,
       "tag": "0044_tournament_location_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1796407684430,
+      "tag": "0045_scoped_events_student_collections",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796409476336,
+      "tag": "0046_event_booking_additional_fees",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796412231328,
+      "tag": "0047_cancelled_event_deletion",
+      "breakpoints": true
     }
   ]
 }

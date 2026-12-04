@@ -22,6 +22,7 @@
         <MetricCard label="Students pending" :value="String(overview.summary.pendingStudents)" :description="`${overview.summary.overdueStudents} overdue`" icon="i-lucide-users-round" tone="warning" />
       </div>
 
+      <UCard v-if="overview.additionalFeeRecords?.length" class="mt-6"><template #header><div class="flex justify-between gap-3"><h3 class="font-semibold">Additional fees outstanding</h3><p class="font-semibold">{{ formatCurrency(overview.summary.additionalOutstanding) }}</p></div></template><div v-for="charge in overview.additionalFeeRecords" :key="charge.chargeId" class="flex flex-wrap justify-between gap-2 border-b border-slate-100 py-3 last:border-0 dark:border-slate-800"><NuxtLink :to="`/fees?id=${charge.studentId}`" class="text-primary">{{ charge.studentName }} · {{ charge.label }}</NuxtLink><span>{{ formatCurrency(charge.outstanding) }}</span></div></UCard>
       <section class="mt-6 grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <UCard>
           <template #header><div><h3 class="font-semibold">Revenue trend</h3><p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Payments recorded over the last six months.</p></div></template>

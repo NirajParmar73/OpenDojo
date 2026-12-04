@@ -43,6 +43,7 @@ export default defineEventHandler(async (event) => {
     if (!payment || payment.student.organizationId !== organizationId) {
       throw createError({ statusCode: 404, statusMessage: 'Payment not found' })
     }
+    if (payment.collectionId) throw createError({ statusCode: 409, statusMessage: 'Refund this payment from its combined collection receipt so the fee allocation is preserved' })
     if (!await hasFinanceManagementAccess(user.id, organizationId, payment.student.dojoId)) {
       throw createError({ statusCode: 403, statusMessage: 'Refunds require a finance management responsibility for this location' })
     }

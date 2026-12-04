@@ -3,6 +3,17 @@
     <template #header><div class="flex items-center justify-between gap-3"><h3 class="font-semibold">{{ initial ? `Edit ${initial.reference}` : 'Register for this event' }}</h3><UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Close registration" @click="$emit('cancel')" /></div></template>
     <form class="booking-form space-y-5" @submit.prevent="save">
       <UAlert v-if="error" color="error" :title="error" />
+      <template v-if="!initial && event.registrationMode === 'public'">
+        <UFormField label="Fee package"><USelect v-model="form.registrationFormId" :items="packageOptions" class="w-full" /></UFormField>
+        <UAlert v-if="selectedStudent && (!selectedStudent.dateOfBirth || event.formSettings.requirePhoto && !selectedStudent.avatar)" color="warning" title="Complete the student profile" description="Add the student's birth date and required photograph to their profile before submitting this registration." />
+        <UFormField v-for="question in event.formSettings.questions" :key="question.id" :label="question.label" :help="question.help" :required="question.required">
+          <UCheckbox v-if="question.type === 'checkbox'" v-model="form.answers[question.id]" :required="question.required" :label="question.label" />
+          <USelect v-else-if="question.type === 'select'" v-model="form.answers[question.id]" :items="question.options" :required="question.required" class="w-full" />
+          <UTextarea v-else-if="question.type === 'textarea'" v-model="form.answers[question.id]" :required="question.required" maxlength="3000" class="w-full" />
+          <UInput v-else v-model="form.answers[question.id]" :type="question.type === 'date' ? 'date' : 'text'" :required="question.required" maxlength="500" class="w-full" />
+        </UFormField>
+        <p v-if="selectedPackage" class="text-sm text-slate-500">The selected package fixes accommodation and transport inclusions for every attendee.</p>
+      </template>
       <p class="text-sm text-slate-500">Parents can be entered here without an account or an existing guardian record. Missing names can be completed later; the booking remains provisional until all required details and consent are supplied.</p>
       <label v-if="!initial" class="block">Student<select v-model.number="form.studentId" required @change="setStudent"><option :value="0" disabled>Select student</option><option v-for="student in students" :key="student.id" :value="student.id">{{ student.name }}</option></select></label>
       <p v-if="initial?.registrationForm" class="text-sm">Fee package: <strong>{{ initial.registrationForm.name }}</strong> · {{ studentCount }} students and {{ parentCount }} accompanying people · Included services and age concessions are fixed from the approved request.</p>
@@ -16,13 +27,14 @@
           <label v-if="person.type === 'parent'">Relationship<select v-model="person.relationship"><option value="">Not yet known</option><option v-if="person.relationship && !['Mother', 'Father', 'Guardian', 'Grandparent', 'Guest', 'Sibling', 'Other'].includes(person.relationship)" :value="person.relationship">{{ person.relationship }}</option><option v-for="relationship in ['Mother', 'Father', 'Guardian', 'Grandparent', 'Guest', 'Sibling', 'Other']" :key="relationship">{{ relationship }}</option></select></label>
           <label>Phone<input v-model="person.phone" type="tel" maxlength="60"></label>
           <label v-if="person.type === 'parent'">Email (optional)<input v-model="person.email" type="email" maxlength="250"></label>
+          <label v-if="person.type === 'parent' && selectedPackage">Date of birth (optional; children under five are free)<input v-model="person.dateOfBirth" type="date"></label>
           <label v-if="person.type === 'student' && !form.studentId">Date of birth<input v-model="person.dateOfBirth" type="date" maxlength="10"></label>
           <label v-if="person.type === 'student' && !form.studentId && initial?.registrationForm">Current grade / belt<input v-model="person.currentGrade" maxlength="100"></label>
           <label v-if="person.type === 'student' && !form.studentId">Membership number<input v-model="person.membershipNumber" maxlength="100"></label>
           <p v-if="person.underFive" class="self-end text-sm text-slate-500">Under 5 · born {{ person.dateOfBirth }} · no fee</p>
           <label class="sm:col-span-2">Allergies, dietary or medical requirements<textarea v-model="person.medicalNotes" rows="2" maxlength="2000" placeholder="Only information needed by the event team" /></label>
         </div>
-        <div v-if="!initial?.registrationForm" class="mt-4 flex flex-wrap gap-4"><label v-if="event.transportProvided" class="flex items-center gap-2"><input v-model="person.transportOut" type="checkbox">Outward transport</label><label v-if="event.transportProvided" class="flex items-center gap-2"><input v-model="person.transportReturn" type="checkbox">Return transport</label><label class="flex items-center gap-2"><input v-model="person.accommodation" type="checkbox">Accommodation</label></div>
+        <div v-if="!initial?.registrationForm && !selectedPackage" class="mt-4 flex flex-wrap gap-4"><label v-if="event.transportProvided" class="flex items-center gap-2"><input v-model="person.transportOut" type="checkbox">Outward transport</label><label v-if="event.transportProvided" class="flex items-center gap-2"><input v-model="person.transportReturn" type="checkbox">Return transport</label><label class="flex items-center gap-2"><input v-model="person.accommodation" type="checkbox">Accommodation</label></div>
         <div v-if="!portal" class="mt-4 grid gap-3 sm:grid-cols-3"><label>Room / group<input v-model="person.room" maxlength="100"></label><label v-if="event.transportProvided">Outward bus / pickup<input v-model="person.busOut" maxlength="100"></label><label v-if="event.transportProvided">Return bus / pickup<input v-model="person.busReturn" maxlength="100"></label></div>
       </fieldset>
       <fieldset v-if="initial?.guestProfile && canManage" class="rounded-xl border border-slate-200 p-4 dark:border-slate-800"><legend class="font-semibold">Participant background</legend><div class="grid gap-3 sm:grid-cols-2"><label>Club / school (optional)<input v-model="form.guestProfile.dojoName" :required="event.registrationMode === 'linked'" maxlength="250"></label><label v-if="event.registrationMode === 'public'">City<input v-model="form.guestProfile.city" required maxlength="150"></label><label>State / province<input v-model="form.guestProfile.state" required maxlength="150"></label><label v-if="event.registrationMode === 'public'">Instructor name<input v-model="form.guestProfile.instructorName" required maxlength="250"></label><label>Country (optional)<input v-model="form.guestProfile.country" :required="event.registrationMode === 'linked'" maxlength="150"></label><label>Date of birth<input v-model="form.guestProfile.dateOfBirth" type="date" required></label><label>Membership number<input v-model="form.guestProfile.membershipNumber" maxlength="100"></label><label v-if="initial?.registrationForm">Current grade / belt<input v-model="form.guestProfile.currentGrade" required maxlength="100"></label></div></fieldset>
@@ -39,16 +51,19 @@
 </template>
 <script setup lang="ts">
 import { eventCharge } from '#shared/utils/event-finance'
-const props = defineProps<{ event: any, students: any[], initial?: any, portal: boolean, canManage: boolean, endpoint: string }>()
+import { tournamentAge } from '#shared/utils/tournament-participation'
+const props = defineProps<{ event: any, students: any[], initial?: any, preselectedStudentId?: number, portal: boolean, canManage: boolean, endpoint: string }>()
 const emit = defineEmits(['saved', 'cancel'])
 const blankPerson = (type: string) => ({ type, name: '', relationship: '', phone: '', email: '', medicalNotes: '', underFive: false, dateOfBirth: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '' })
-const form = reactive<any>(props.initial ? { ...JSON.parse(JSON.stringify(props.initial)), saveGuardians: false } : { studentId: props.portal ? props.students[0]?.id || 0 : 0, requestKey: crypto.randomUUID(), attendees: [blankPerson('student')], contactName: '', contactPhone: '', emergencyName: '', emergencyPhone: '', consent: { name: '', phone: '', accepted: false }, notes: '', saveGuardians: false, waitlist: false })
+const form = reactive<any>(props.initial ? { ...JSON.parse(JSON.stringify(props.initial)), saveGuardians: false } : { studentId: props.preselectedStudentId || (props.portal ? props.students[0]?.id || 0 : 0), registrationFormId: 'general', answers: {}, requestKey: crypto.randomUUID(), attendees: [blankPerson('student')], contactName: '', contactPhone: '', emergencyName: '', emergencyPhone: '', consent: { name: '', phone: '', accepted: false }, notes: '', saveGuardians: false, waitlist: false })
+const packageOptions = computed(() => [{ label: 'General event rates', value: 'general' }, ...(props.event.registrationForms || []).filter((item: any) => item.enabled !== false).map((item: any) => ({ label: item.name, value: item.id }))])
+const selectedPackage = computed(() => (props.event.registrationForms || []).find((item: any) => item.id === form.registrationFormId))
 const selectedStudent = computed(() => props.students.find(student => student.id === form.studentId))
 const studentCount = computed(() => form.attendees.filter((person: any) => person.type === 'student').length)
 const parentCount = ref(form.attendees.filter((person: any) => person.type === 'parent').length)
 const discount = ref((props.initial?.discount || 0) / 100)
 const { formatMinor } = useMoney(() => props.event.currency)
-const quote = computed(() => eventCharge(form.attendees, props.initial?.prices || props.event.prices, Math.round(Number(discount.value) * 100)))
+const quote = computed(() => eventCharge(selectedPackage.value ? form.attendees.map((person: any) => ({ ...person, underFive: person.type === 'parent' && !!person.dateOfBirth && tournamentAge(person.dateOfBirth, props.event.startDate) < 5, transportOut: false, transportReturn: false, accommodation: false })) : form.attendees, props.initial?.prices || (selectedPackage.value ? { student: selectedPackage.value.studentFee, parent: selectedPackage.value.companionFee, transportOut: 0, transportReturn: 0, accommodation: 0, taxBps: selectedPackage.value.taxBps } : props.event.prices), Math.round(Number(discount.value) * 100)))
 function setStudent() { const student = selectedStudent.value; if (!student) return; form.attendees[0].name = student.name; form.attendees[0].phone = student.phone; form.emergencyName = student.emergencyContact; form.emergencyPhone = student.emergencyPhone }
 if (!props.initial) setStudent()
 function setParents() { while (form.attendees.length < parentCount.value + studentCount.value) form.attendees.push(blankPerson('parent')); form.attendees.splice(parentCount.value + studentCount.value) }
@@ -58,6 +73,8 @@ async function save() {
   saving.value = true; error.value = ''
   try {
     const body = { ...form, ...(props.canManage ? { discount: Math.round(Number(discount.value) * 100) } : {}) }
+    if (!props.initial) body.registrationFormId = form.registrationFormId === 'general' ? null : form.registrationFormId
+    if (!props.initial && props.event.registrationMode === 'public') body.eventVersion = props.event.updatedAt
     // Portal and registering instructors can edit details, never financial/status fields.
     if (props.initial) { delete body.status; delete body.cancellationFee; if (!props.canManage) delete body.discount }
     if (!props.canManage || !body.guestProfile) delete body.guestProfile

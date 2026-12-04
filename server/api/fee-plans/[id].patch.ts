@@ -2,9 +2,11 @@ import { z } from 'zod'
 import { db, tables } from '../../utils/database'
 import { eq, and } from 'drizzle-orm'
 import { assertDojoManagementAccess, assertNodeManagementAccess } from '../../utils/permissions'
+import { feeCategories } from '../../../shared/types/finance'
 
 const updateFeePlanSchema = z.object({
   name: z.string().min(1).optional(),
+  category: z.enum(feeCategories).optional(),
   amount: z.number().int().positive().optional(),
   frequency: z.enum(['monthly', 'quarterly', 'half-annually', 'annual', 'one-time']).optional(),
   dojoId: z.number().int().positive().nullable().optional(),
@@ -65,6 +67,7 @@ export default defineEventHandler(async (event) => {
 
   const updateData: Partial<typeof tables.feePlans.$inferInsert> = {}
   if (body.name !== undefined) updateData.name = body.name
+  if (body.category !== undefined) updateData.category = body.category
   if (body.amount !== undefined) updateData.amount = body.amount
   if (body.frequency !== undefined) updateData.frequency = body.frequency
   if (body.dojoId !== undefined) updateData.dojoId = body.dojoId

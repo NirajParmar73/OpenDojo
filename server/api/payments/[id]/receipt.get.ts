@@ -6,6 +6,7 @@ import { db, tables } from '../../../utils/database'
 import { formatAmount } from '../../../utils/currency'
 import { formatFeePeriod } from '../../../utils/fee-period'
 import { getAccessibleDojoIds } from '../../../utils/permissions'
+import { receiptAdditionalCharges } from '../../../utils/student-collections'
 
 // PDFKit's built-in Helvetica font cannot encode the Indian Rupee glyph. Using
 // the ISO currency code avoids it being rendered as a stray superscript "1".
@@ -139,6 +140,21 @@ export default defineEventHandler(async (event) => {
       ['Net retained', formatReceiptAmount(payment.amount - totalRefunded, organization?.currency || 'INR')] as [string, string],
     ] : []),
   ], '#f0fdfa')
+
+  const additions = await receiptAdditionalCharges(payment.studentId, payment.id)
+  if (additions.length) {
+    doc.addPage(); y = 55
+    sectionTitle('Fees added after this receipt', accent)
+    for (const charge of additions) detailCard([
+      ['Fee', charge.label],
+      ...charge.additionalFees.map(fee => [`${fee.label} (before tax)`, formatReceiptAmount(fee.amount, organization?.currency || 'INR')] as [string, string]),
+      ['Charge', formatReceiptAmount(charge.amount, organization?.currency || 'INR')],
+      ['Paid subsequently', formatReceiptAmount(charge.paid, organization?.currency || 'INR')],
+      ['Outstanding', formatReceiptAmount(charge.outstanding, organization?.currency || 'INR')],
+      ['Revision', String(charge.version)],
+    ], '#f8fafc')
+    doc.font('Helvetica').fontSize(10).text('Additional fees do not change the amount originally received on this receipt.', contentX, y, { width: contentWidth })
+  }
 
   // Keep the footer above PDFKit's bottom margin. Writing at pageHeight - 39
   // forces PDFKit to create a new page, which was causing blank receipt pages.

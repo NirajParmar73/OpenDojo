@@ -24,6 +24,7 @@
             :required="!canCreateOrganizationWide"
           />
           </UFormField>
+          <UFormField label="Fee category"><USelect v-model="newPlan.category" :items="feeCategoryOptions" /></UFormField>
           <UFormField label="Description"><UInput v-model="newPlan.description" placeholder="Optional details" /></UFormField>
           <UButton type="submit" :loading="creating">Add Fee Plan</UButton>
         </div>
@@ -88,6 +89,7 @@
               :required="!canCreateOrganizationWide"
             />
             </UFormField>
+            <UFormField label="Fee category"><USelect v-model="editForm.category" :items="feeCategoryOptions" /></UFormField>
             <UFormField label="Description"><UInput v-model="editForm.description" placeholder="Description" /></UFormField>
             <div class="flex items-center gap-2">
               <UCheckbox v-model="editForm.isActive" label="Active" />
@@ -104,6 +106,8 @@
 </template>
 
 <script setup lang="ts">
+import { feeCategoryOptions } from '#shared/types/finance'
+import type { AdditionalFeeType } from '#shared/types/finance'
 definePageMeta({ middleware: ['auth', 'fee-plan-manager'] })
 
 const toast = useToast()
@@ -131,6 +135,7 @@ function frequencyLabel(frequency: string) {
 }
 
 const newPlan = reactive({
+  category: 'tuition' as AdditionalFeeType,
   name: '',
   amount: null as number | null,
   frequency: 'monthly',
@@ -140,6 +145,7 @@ const newPlan = reactive({
 
 const editingPlan = ref<any>(null)
 const editForm = reactive({
+  category: 'tuition' as AdditionalFeeType,
   name: '',
   amount: null as number | null,
   frequency: 'monthly',
@@ -185,6 +191,7 @@ async function createFeePlan() {
       method: 'POST',
       body: {
         name: newPlan.name,
+        category: newPlan.category,
         amount: amountMinor,
         frequency: newPlan.frequency,
         dojoId: newPlan.dojoId || undefined,
@@ -203,6 +210,7 @@ async function createFeePlan() {
 
 function startEdit(plan: any) {
   editingPlan.value = plan
+  editForm.category = plan.category || 'tuition'
   editForm.name = plan.name
   editForm.amount = plan.amount / 100
   editForm.frequency = plan.frequency
@@ -228,6 +236,7 @@ async function updatePlan() {
       method: 'PATCH',
       body: {
         name: editForm.name,
+        category: editForm.category,
         amount: amountMinor,
         frequency: editForm.frequency,
         dojoId: editForm.dojoId || null,
