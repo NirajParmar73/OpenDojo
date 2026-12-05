@@ -17,6 +17,7 @@
     <div v-else-if="error" class="text-red-500">Error: {{ error }}</div>
 
     <div v-else>
+      <StudentFeeCollection :student-id="Number(studentId)" class="mb-6" @saved="loadData" />
       <UCard class="mb-6">
         <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div><h2 class="text-lg font-semibold">Shareable fee statement</h2><p class="mt-1 text-sm text-slate-500">Download a payment statement for a selected period to share with the student.</p></div>
@@ -24,6 +25,7 @@
         </div>
       </UCard>
 
+      <details class="mb-6"><summary class="mb-3 cursor-pointer text-sm font-medium">Manage fee plans</summary>
       <UCard class="mb-6">
         <div class="mb-4"><h2 class="text-lg font-semibold">Fee plans for this student</h2><p class="mt-1 text-sm text-slate-500 dark:text-slate-400">Assign the monthly, quarterly, annual, or one-time plan that applies to this student. End an active plan before starting a replacement so their payment history remains clear.</p></div>
         <form class="mb-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4" @submit.prevent="saveAssignment">
@@ -76,8 +78,8 @@
           </table>
         </div>
       </UCard>
+      </details>
 
-      <StudentFeeCollection :student-id="Number(studentId)" class="mb-6" @saved="loadData" />
       <UCard>
         <h2 class="mb-4 text-lg font-semibold">Earlier payment receipts</h2>
         <div class="overflow-x-auto">
@@ -229,7 +231,7 @@ function ordinal(day: number) {
 
 async function loadData() {
   if (!studentId.value) return
-  loading.value = true
+  loading.value = !student.value || student.value.id !== Number(studentId.value)
   error.value = ''
   try {
     const [studentData, assignmentsData, paymentsData, feePlansData, orgData] = await Promise.all([

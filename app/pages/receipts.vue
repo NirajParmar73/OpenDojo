@@ -13,10 +13,10 @@
     </section>
 
     <UCard v-if="collectionReceipts?.length" class="mb-6">
-      <template #header><h3 class="font-semibold">Combined collection receipts</h3></template>
+      <template #header><h3 class="font-semibold">Receipts</h3></template>
       <div v-for="receipt in collectionReceipts" :key="receipt.id" class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 py-4 last:border-0 dark:border-slate-800"><div><p class="font-medium">{{ receipt.receiptNumber }} · {{ formatCurrency(receipt.amount) }}</p><p class="text-sm text-slate-500">{{ receipt.firstName }} {{ receipt.lastName }} · {{ receipt.receivedOn }}</p></div><div class="flex gap-2"><UButton :href="`/api/fee-collections/${receipt.id}/receipt`" external size="xs" variant="soft">PDF</UButton><UButton v-if="canRefund" size="xs" color="neutral" variant="outline" @click="openReceiptEditor(receipt.studentId, undefined, receipt.id)">Edit / Add fees / Refund</UButton></div></div>
     </UCard>
-    <UModal v-model:open="receiptEditorOpen" title="Receipt fees and collections" description="Add outstanding fees, correct charge details, or record a further payment."><template #body><StudentFeeCollection v-if="receiptEditor" :key="`${receiptEditor.studentId}-${receiptEditor.paymentId}-${receiptEditor.collectionId}`" :student-id="receiptEditor.studentId" :source-payment-id="receiptEditor.paymentId" :source-collection-id="receiptEditor.collectionId" @saved="refresh(); refreshCollections()" /></template></UModal>
+    <UModal v-model:open="receiptEditorOpen" title="Add fees or manage receipt" description="Add optional fees and save a receipt. Expand Manage fees and refunds for corrections or refunds."><template #body><StudentFeeCollection v-if="receiptEditor" :key="`${receiptEditor.studentId}-${receiptEditor.paymentId}-${receiptEditor.collectionId}`" :student-id="receiptEditor.studentId" :source-payment-id="receiptEditor.paymentId" :source-collection-id="receiptEditor.collectionId" @saved="refresh(); refreshCollections()" /></template></UModal>
     <UCard>
       <div v-if="pending" class="space-y-3"><USkeleton v-for="item in 6" :key="item" class="h-14" /></div>
       <UAlert v-else-if="error" color="error" title="Could not load recent receipts" description="Please try again." />

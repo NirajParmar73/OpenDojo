@@ -22,7 +22,7 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
   await db.insert(tables.assignments).values({ userId: outsideUser!.id, role: 'dojo_head', scopeType: 'dojo', scopeId: outsideStudent!.dojoId! })
   const port = await new Promise<number>((resolve, reject) => { const socket = createServer(); socket.once('error', reject); socket.listen(0, '127.0.0.1', () => { const address = socket.address(); assert.ok(address && typeof address !== 'string'); socket.close(() => resolve(address.port)) }) })
   const base = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath.includes('bun') ? 'node' : process.execPath, ['.output/server/index.mjs'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port), NUXT_SESSION_PASSWORD: randomUUID() + randomUUID(), NUXT_ENFORCE_APP_SUBDOMAINS: 'false', NUXT_TENANT_BASE_DOMAIN: '', NUXT_PUBLIC_TENANT_BASE_DOMAIN: '', NUXT_APP_URL: base, NUXT_PUBLIC_APP_URL: base } })
+  const server = spawn(process.execPath.includes('bun') ? 'node' : process.execPath, ['.output/server/index.mjs'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port), NUXT_SESSION_PASSWORD: randomUUID() + randomUUID(), NUXT_SESSION_NAME: 'opendojos-test-session', NUXT_SESSION_COOKIE_SECURE: 'false', NUXT_ENFORCE_APP_SUBDOMAINS: 'false', NUXT_TENANT_BASE_DOMAIN: '', NUXT_PUBLIC_TENANT_BASE_DOMAIN: '', NUXT_APP_URL: base, NUXT_PUBLIC_APP_URL: base } })
   let logs = ''
   server.stdout.on('data', value => { logs = (logs + String(value)).slice(-10000) })
   server.stderr.on('data', value => { logs = (logs + String(value)).slice(-10000) })
@@ -138,5 +138,62 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     await expectPdf(`/api/events/${camp.id}/receipt?transactionId=${archivedDetail.ledger[0].id}`, managerCookie)
     console.log('PASS: HTTP cancelled camp deletion, hierarchy denials, retained statements and receipts, finance totals, post-deletion refunds and SSR delete controls')
     console.log('PASS: real HTTP hierarchy permissions, fee additions/corrections, collection retries, partial refunds, camp-only collection, statement and receipt PDFs, scope denials and admin SSR pages')
+    const receiptPage = await request(`/fees?id=${studentId}`, {}, managerCookie)
+    assert.equal(receiptPage.status, 200)
+    const receiptHtml = await receiptPage.text()
+    // This page loads its fee form on mount; browser checks verify the controls.
+    assert.doesNotMatch(receiptHtml, /Internal Server Error/)
+    const optionsResponse = await (await request(`/api/students/${studentId}/collections`, {}, managerCookie)).json() as any
+    const monthly = optionsResponse.assignments.find((row: any) => row.frequency === 'monthly')
+    const activeBooking = optionsResponse.bookings.find((row: any) => !['cancelled', 'waitlisted'].includes(row.status) && row.outstanding >= 400)
+    assert.ok(monthly)
+    assert.ok(activeBooking)
+    const [simpleExam] = await db.insert(tables.gradingExams).values({ organizationId, dojoId: student!.dojoId!, name: 'One-save grading', scheduledAt: new Date('2099-12-01'), status: 'open' }).returning()
+    const [simpleAttempt] = await db.insert(tables.gradingExamAttempts).values({ examId: simpleExam!.id, studentId, feeAmount: 900 }).returning()
+    const beforeSimple = { charges: (await db.select().from(tables.studentFeeCharges)).length, payments: (await db.select().from(tables.payments)).length }
+    const oneSaveBody = { requestKey: randomUUID(), receivedOn: today, method: 'cash', lines: [
+      { assignmentId: monthly.id, billingPeriod: today.slice(0, 7), amount: 1000 },
+      { newCharge: { key: randomUUID(), type: 'uniform', label: 'One-save uniform' }, amount: 700 },
+      { newCharge: { key: randomUUID(), type: 'equipment', label: 'One-save equipment' }, amount: 300 },
+      { bookingId: activeBooking.id, amount: 400 },
+      { gradingAttemptId: simpleAttempt!.id, amount: 900 },
+    ] }
+    const oneSave = await request(`/api/students/${studentId}/collections`, json('POST', oneSaveBody), managerCookie)
+    assert.equal(oneSave.status, 200, await oneSave.clone().text())
+    const oneReceipt = await oneSave.json() as any
+    assert.equal(oneReceipt.amount, 3300)
+    assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeSimple.charges + 2)
+    assert.equal((await db.select().from(tables.payments)).length, beforeSimple.payments + 4)
+    const repeated = await request(`/api/students/${studentId}/collections`, json('POST', oneSaveBody), managerCookie)
+    assert.equal((await repeated.json() as any).id, oneReceipt.id)
+    const examList = await (await request('/api/grading-exams', {}, managerCookie)).json() as any[]
+    assert.equal(examList.find(row => row.id === simpleExam!.id).attempts[0].paymentStatus, 'paid')
+    assert.equal((await request(`/api/grading-exams/${simpleExam!.id}/attempts/${simpleAttempt!.id}`, json('PATCH', { paymentStatus: 'waived' }), managerCookie)).status, 409)
+    assert.equal((await request(`/api/grading-exams/${simpleExam!.id}`, json('DELETE', {}), managerCookie)).status, 409)
+    await expectPdf(`/api/fee-collections/${oneReceipt.id}/receipt`, managerCookie)
+    const gradingIndex = oneReceipt.allocations.findIndex((row: any) => row.gradingAttemptId === simpleAttempt!.id)
+    const gradingRefundResponse = await request(`/api/fee-collections/${oneReceipt.id}/refunds`, json('POST', { requestKey: randomUUID(), allocationIndex: gradingIndex, amount: 100, refundedOn: today, method: 'cash', reason: 'Grading part refund' }), managerCookie)
+    assert.equal(gradingRefundResponse.status, 200, await gradingRefundResponse.clone().text())
+    assert.equal((await db.query.gradingExamAttempts.findFirst({ where: eq(tables.gradingExamAttempts.id, simpleAttempt!.id) }))!.paymentStatus, 'pending')
+    assert.equal((await request(`/api/grading-exams/${simpleExam!.id}/attempts/${simpleAttempt!.id}`, json('DELETE', {}), managerCookie)).status, 409)
+    const beforeBadDraft = (await db.select().from(tables.studentFeeCharges)).length
+    const badDraft = await request(`/api/students/${studentId}/collections`, json('POST', { ...oneSaveBody, requestKey: randomUUID(), lines: [{ newCharge: { key: randomUUID(), type: 'uniform', label: 'Failed draft' }, amount: 500 }, { bookingId: 999999, amount: 100 }] }), managerCookie)
+    assert.equal(badDraft.status, 404)
+    assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBadDraft)
+    await expectPdf(`/api/students/${studentId}/fee-report`, managerCookie)
+    console.log('PASS: simple monthly-first receipt SSR, one-save draft fees, monthly/camp/grading table routing, retry protection, rollback, receipt PDF and grading refund integrity')
+    if (process.env.RECEIPT_BROWSER_TEST === '1') {
+      const { checkReceiptBrowser } = await import('./receipt-browser')
+      const beforeBrowser = { charges: (await db.select().from(tables.studentFeeCharges)).length, receipts: (await db.select().from(tables.feeCollections)).length }
+      const browserReceiptId = await checkReceiptBrowser(base, managerCookie, studentId, async () => {
+        assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges)
+        assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts)
+      })
+      const browserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceiptId) })
+      assert.equal(browserReceipt!.amount, 1750)
+      assert.equal(browserReceipt!.allocations.length, 2)
+      assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges + 1)
+      await expectPdf(`/api/fee-collections/${browserReceiptId}/receipt`, managerCookie)
+    }
   } finally { server.kill(); await new Promise<void>(resolve => { if (server.exitCode !== null) resolve(); else server.once('exit', () => resolve()) }) }
 }

@@ -197,6 +197,40 @@ try {
   assert.equal(raced.filter(row => row.status === 'rejected').length, 1)
   console.log('PASS: allocation-specific refunds, refund retries, over-refund protection and simultaneous collection balance protection')
 
+  const [receiptExam] = await db.insert(tables.gradingExams).values({ organizationId: org!.id, dojoId: dojos[0]!.id, name: 'Receipt grading', scheduledAt: new Date('2099-12-01'), status: 'open' }).returning()
+  const [receiptAttempt] = await db.insert(tables.gradingExamAttempts).values({ examId: receiptExam!.id, studentId: students[0]!.id, feeAmount: 15000 }).returning()
+  const beforeDrafts = (await db.select().from(tables.studentFeeCharges)).length
+  const beforeReceiptPayments = (await db.select().from(tables.payments)).length
+  const combinedDraft = { requestKey: randomUUID(), receivedOn: today, method: 'cash', lines: [
+    { assignmentId: assignment!.id, billingPeriod: today.slice(0, 7), amount: 2000 },
+    { newCharge: { key: randomUUID(), type: 'uniform', label: 'New uniform on receipt' }, amount: 5000 },
+    { newCharge: { key: randomUUID(), type: 'membership', label: 'Membership on receipt' }, amount: 1200 },
+    { bookingId: booking!.id, amount: 1000 },
+    { gradingAttemptId: receiptAttempt!.id, amount: 5000 },
+  ] }
+  const [draftReceipt, draftRetry] = await Promise.all([service.collectStudentFees(actualDojo, students[0]!.id, combinedDraft), service.collectStudentFees(actualDojo, students[0]!.id, combinedDraft)])
+  assert.equal(draftReceipt!.id, draftRetry!.id)
+  assert.equal(draftReceipt!.amount, 14200)
+  assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeDrafts + 2)
+  assert.equal((await db.select().from(tables.payments)).length, beforeReceiptPayments + 4)
+  const draftPayments = await db.query.payments.findMany({ where: eq(tables.payments.collectionId, draftReceipt!.id) })
+  const draftLedger = await db.select().from(tables.eventLedger).where(eq(tables.eventLedger.id, draftReceipt!.allocations.find(row => row.bookingId)!.ledgerId!))
+  assert.equal(draftPayments.reduce((sum, row) => sum + row.amount, 0) + draftLedger[0]!.amount, draftReceipt!.amount)
+  assert.equal(draftPayments.find(row => row.gradingAttemptId === receiptAttempt!.id)!.tuitionAmount, 0)
+  assert.equal((await db.query.gradingExamAttempts.findFirst({ where: eq(tables.gradingExamAttempts.id, receiptAttempt!.id) }))!.paymentStatus, 'pending')
+  assert.equal((await service.studentCollectionData(actualDojo, students[0]!.id)).gradings.find(row => row.id === receiptAttempt!.id)!.outstanding, 10000)
+  const gradingBalanceReceipt = await service.collectStudentFees(actualDojo, students[0]!.id, { requestKey: randomUUID(), receivedOn: today, method: 'cash', lines: [{ gradingAttemptId: receiptAttempt!.id, amount: 10000 }] })
+  assert.equal((await db.query.gradingExamAttempts.findFirst({ where: eq(tables.gradingExamAttempts.id, receiptAttempt!.id) }))!.paymentStatus, 'paid')
+  await assert.rejects(service.collectStudentFees(actualDojo, students[0]!.id, { requestKey: randomUUID(), receivedOn: today, method: 'cash', lines: [{ gradingAttemptId: receiptAttempt!.id, amount: 1 }] }), /grading fee balance/)
+  await service.refundCollection(actualDojo, gradingBalanceReceipt!.id, { requestKey: randomUUID(), allocationIndex: 0, amount: 2500, refundedOn: today, method: 'cash', reason: 'Partial grading refund' })
+  assert.equal((await db.query.gradingExamAttempts.findFirst({ where: eq(tables.gradingExamAttempts.id, receiptAttempt!.id) }))!.paymentStatus, 'pending')
+  assert.equal((await service.studentCollectionData(actualDojo, students[0]!.id)).gradings.find(row => row.id === receiptAttempt!.id)!.outstanding, 2500)
+  const draftCounts = { charges: (await db.select().from(tables.studentFeeCharges)).length, payments: (await db.select().from(tables.payments)).length, receipts: (await db.select().from(tables.feeCollections)).length, audit: (await db.select().from(tables.auditLogs)).length }
+  await assert.rejects(service.collectStudentFees(actualDojo, students[0]!.id, { requestKey: randomUUID(), receivedOn: today, method: 'cash', lines: [{ newCharge: { key: randomUUID(), type: 'equipment', label: 'Must roll back' }, amount: 500 }, { bookingId: 999999, amount: 100 }] }), /booking not found/)
+  assert.deepEqual({ charges: (await db.select().from(tables.studentFeeCharges)).length, payments: (await db.select().from(tables.payments)).length, receipts: (await db.select().from(tables.feeCollections)).length, audit: (await db.select().from(tables.auditLogs)).length }, draftCounts)
+  await assert.rejects(service.collectStudentFees(actualDojo, students[0]!.id, { requestKey: randomUUID(), receivedOn: today, method: 'cash', lines: [{ newCharge: { key: randomUUID(), type: 'uniform', label: 'Foreign plan', feePlanId: foreignPlan!.id }, amount: 500 }] }), /territory/)
+  console.log('PASS: one-save receipt drafts, atomic rollback, concurrent retries, monthly plus optional fee routing, grading instalments and refund synchronization')
+
   const [guest] = await db.insert(tables.eventBookings).values({ eventId: stateEvent!.id, guestProfile: { dateOfBirth: '2010-01-01', membershipNumber: '', dojoName: 'Public club', state: 'Gujarat', country: 'India' }, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'pending', attendees: [{ id: randomUUID(), type: 'student', name: 'First Player', dateOfBirth: '2010-01-01', relationship: '', phone: '', email: '', meal: '', medicalNotes: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '', checkedInAt: null }], prices: baseEvent.prices, consent: { name: 'Parent', phone: '9000000000', accepted: true } }).returning()
   await events.addEventTransaction(actualState, stateEvent!.id, { requestKey: randomUUID(), kind: 'payment', bookingId: guest!.id, amount: 10000, method: 'cash', occurredOn: today, description: 'Original public payment' })
   const linked = await service.linkStudentEventBooking(actualDojo, students[0]!.id, { reference: guest!.reference, reason: 'Parent confirmed booking reference' })

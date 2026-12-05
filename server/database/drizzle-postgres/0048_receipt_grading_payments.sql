@@ -1,0 +1,2 @@
+ALTER TABLE "payments" ADD COLUMN "grading_attempt_id" integer;--> statement-breakpoint
+ALTER TABLE "payments" ADD CONSTRAINT "payments_grading_attempt_id_grading_exam_attempts_id_fk" FOREIGN KEY ("grading_attempt_id") REFERENCES "public"."grading_exam_attempts"("id") ON DELETE set null ON UPDATE no action;

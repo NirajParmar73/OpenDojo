@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join, resolve, sep } from 'node:path'
+
+// Uses an isolated Chrome profile and the disposable integration-test server.
+export async function checkReceiptBrowser(base: string, cookie: string, studentId: number, checkDraft: () => Promise<void>) {
+  const executable = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+  assert.ok(existsSync(executable), 'Chrome is required for the requested browser check')
+  const profile = mkdtempSync(join(tmpdir(), 'opendojo-receipt-browser-'))
+  assert.ok(resolve(profile).startsWith(resolve(tmpdir()) + sep))
+  assert.match(basename(profile), /^opendojo-receipt-browser-/)
+  const chrome = spawn(executable, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync', '--disable-extensions', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { windowsHide: true, stdio: 'ignore' })
+  let socket: WebSocket | undefined
+  let failureDetails: (() => Promise<string>) | undefined
+  let commandId = 0
+  const requests = new Map<number, { resolve: (value: any) => void, reject: (error: Error) => void }>()
+  const pause = () => new Promise(resolve => setTimeout(resolve, 100))
+  const until = async (condition: () => boolean | Promise<boolean>, label: string) => {
+    for (let index = 0; index < 300; index++) { if (await condition()) return; await pause() }
+    throw new Error(`Timed out: ${label}${failureDetails ? `\n${await failureDetails().catch(() => '')}` : ''}`)
+  }
+  try {
+    const portFile = join(profile, 'DevToolsActivePort')
+    let port = 0
+    await until(() => { try { port = Number(readFileSync(portFile, 'utf8').split('\n')[0]); return Number.isInteger(port) && port > 0 } catch { return false } }, 'isolated Chrome startup')
+    let debuggerUrl = ''
+    await until(async () => {
+      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{ type: string, webSocketDebuggerUrl: string }>
+      debuggerUrl = targets.find(target => target.type === 'page')?.webSocketDebuggerUrl || ''
+      return !!debuggerUrl
+    }, 'Chrome page target')
+    socket = new WebSocket(debuggerUrl)
+    await new Promise<void>((resolve, reject) => { socket!.addEventListener('open', () => resolve(), { once: true }); socket!.addEventListener('error', () => reject(new Error('Chrome connection failed')), { once: true }) })
+    socket.addEventListener('message', event => {
+      const result = JSON.parse(String(event.data))
+      const pending = requests.get(result.id)
+      if (!pending) return
+      requests.delete(result.id)
+      if (result.error) pending.reject(new Error(result.error.message))
+      else pending.resolve(result.result)
+    })
+    const send = (method: string, params: Record<string, unknown> = {}): Promise<any> => new Promise((resolve, reject) => {
+      const id = ++commandId
+      const timeout = setTimeout(() => { requests.delete(id); reject(new Error(`Chrome command timed out: ${method}`)) }, 10000)
+      requests.set(id, { resolve: value => { clearTimeout(timeout); resolve(value) }, reject: error => { clearTimeout(timeout); reject(error) } })
+      socket!.send(JSON.stringify({ id, method, params }))
+    })
+    const evaluate = async (expression: string): Promise<any> => {
+      const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
+      return result.result.value
+    }
+    failureDetails = () => evaluate('JSON.stringify({ url: location.href, text: document.body.innerText.slice(0, 6000) })')
+    const click = async (element: string) => {
+      let position
+      try {
+        position = await evaluate(`(() => { const element = ${element}; if (!element) throw new Error('Button not found'); element.scrollIntoView({ block: 'center' }); const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; })()`)
+      } catch {
+        writeFileSync('.cache/simple-receipt-browser-failure.html', await evaluate('document.documentElement.outerHTML'))
+        throw new Error(`Could not click: ${element}\n${await failureDetails!()}`)
+      }
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...position, button: 'left', clickCount: 1 })
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...position, button: 'left', clickCount: 1 })
+    }
+    await send('Page.enable')
+    await send('Runtime.enable')
+    await send('Network.enable')
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 960, deviceScaleFactor: 1, mobile: false })
+    await send('Network.setCookies', { cookies: cookie.split('; ').map(part => { const separator = part.indexOf('='); const name = part.slice(0, separator); return { name, value: part.slice(separator + 1), url: base, path: '/', secure: name.startsWith('__Host-') || name.startsWith('__Secure-') } }) })
+    await send('Page.navigate', { url: `${base}/fees?id=${studentId}` })
+    const form = 'Array.from(document.querySelectorAll(\'form\')).find(form => form.textContent.includes(\'Monthly fees\') && form.textContent.includes(\'Save receipt\'))'
+    await until(() => evaluate(`!!document.querySelector('#__nuxt')?.__vue_app__ && !!(${form})`), 'receipt hydration')
+    assert.equal(await evaluate(`(${form}).querySelector('[role="checkbox"]').getAttribute('aria-checked')`), 'true')
+    assert.equal(await evaluate(`(${form}).querySelectorAll('h4').length`), 0)
+    const addButton = `Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Add fees')`
+    await click(addButton)
+    await until(() => evaluate(`(${form}).querySelectorAll('h4').length === 1`), 'adding a fee row')
+    await click(`(${form}).querySelector('[aria-label="Remove additional fee 1"]')`)
+    await until(() => evaluate(`(${form}).querySelectorAll('h4').length === 0`), 'removing a fee row')
+    await click(addButton)
+    await until(() => evaluate(`(${form}).querySelectorAll('h4').length === 1`), 'second fee row')
+    const row = `(${form}).querySelector('h4').parentElement.parentElement`
+    await click(`(${row}).querySelector('button[aria-haspopup="listbox"]')`)
+    await until(() => evaluate('Array.from(document.querySelectorAll(\'[role=option]\')).some(option => option.textContent.trim() === \'Uniform\')'), 'uniform option')
+    await click('Array.from(document.querySelectorAll(\'[role=option]\')).find(option => option.textContent.trim() === \'Uniform\')')
+    await until(() => evaluate(`Array.from((${row}).querySelectorAll('input')).some(input => input.value === 'Uniform')`), 'selected uniform fee')
+    const setValue = async (input: string, value: string) => evaluate(`(() => { const input = ${input}; input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`)
+    await setValue(`(${row}).querySelector('input[type=number]')`, '7.50')
+    await setValue(`(${form}).querySelector('section input[type=number]')`, '10.00')
+    await checkDraft()
+    const screenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+    writeFileSync('.cache/simple-receipt-preview.png', Buffer.from(screenshot.data, 'base64'))
+    await click(`Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Save receipt')`)
+    await until(() => evaluate('document.body.textContent.includes(\'Receipt saved\')'), 'saving the browser receipt')
+    const receiptHref = await evaluate('Array.from(document.querySelectorAll(\'a\')).find(link => link.textContent.includes(\'Download receipt\'))?.getAttribute(\'href\')')
+    const match = /\/api\/fee-collections\/(\d+)\/receipt/.exec(receiptHref || '')
+    assert.ok(match, 'Saved receipt PDF link is shown')
+    console.log('PASS: browser monthly default, add/remove fee rows, unsaved draft isolation and one-click receipt save')
+    await send('Browser.close').catch(() => {})
+    return Number(match[1])
+  } finally {
+    socket?.close()
+    await new Promise<void>(resolve => { if (chrome.exitCode !== null) resolve(); else { const timer = setTimeout(resolve, 5000); chrome.once('exit', () => { clearTimeout(timer); resolve() }) } })
+    if (chrome.exitCode === null) chrome.kill()
+    for (let attempt = 0; attempt < 10; attempt++) { try { rmSync(profile, { recursive: true, force: true }); break } catch { await pause() } }
+  }
+}

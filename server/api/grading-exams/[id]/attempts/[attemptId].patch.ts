@@ -14,6 +14,10 @@ export default defineEventHandler(async (event) => {
   if (!exam || !await isDojoAccessible(session.user.id, session.user.organizationId, exam.dojoId)) throw createError({ statusCode: 403, statusMessage: 'Access denied' })
   const existingAttempt = await db.query.gradingExamAttempts.findFirst({ where: and(eq(tables.gradingExamAttempts.id, attemptId), eq(tables.gradingExamAttempts.examId, examId)), with: { student: { with: { currentBeltRank: true } } } }) as any
   if (!existingAttempt) throw createError({ statusCode: 404, statusMessage: 'Candidate not found' })
+  if (['feeAmount', 'paymentStatus', 'paymentMethod', 'paymentReference', 'waiverReason'].some(key => key in body)) {
+    const payment = await db.query.payments.findFirst({ where: eq(tables.payments.gradingAttemptId, attemptId), columns: { id: true } })
+    if (payment) throw createError({ statusCode: 409, statusMessage: 'This grading fee has receipt history. Manage payments and refunds through the student receipts.' })
+  }
   if (body.result && body.result !== 'pending' && existingAttempt.attendanceStatus !== 'appeared') throw createError({ statusCode: 409, statusMessage: 'Mark the candidate as appeared before recording a result' })
   if (body.attendanceStatus && body.attendanceStatus !== 'appeared' && existingAttempt.result !== 'pending') throw createError({ statusCode: 409, statusMessage: 'Reset the result to pending before changing participation' })
   if (body.targetBeltRankId) {

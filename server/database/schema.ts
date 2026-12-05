@@ -715,6 +715,7 @@ export const payments = pgTable('payments', (t) => ({
   tuitionAmount: t.integer('tuition_amount'),
   feeItems: t.jsonb('fee_items').$type<PaymentFeeItem[]>().notNull().default([]),
   collectionId: t.integer('collection_id').references((): AnyPgColumn => feeCollections.id, { onDelete: 'no action' }),
+  gradingAttemptId: t.integer('grading_attempt_id').references(() => gradingExamAttempts.id, { onDelete: 'set null' }),
   discountAmount: t.integer('discount_amount').notNull().default(0),
   paymentDate: t.timestamp({ withTimezone: true }).$defaultFn(() => new Date()).notNull(),
   billingPeriod: t.text('billing_period'), // YYYY-MM start month; coverage range comes from the assigned fee plan
@@ -982,11 +983,12 @@ export const gradingExamsRelations = relations(gradingExams, ({ one, many }) => 
   attempts: many(gradingExamAttempts),
 }))
 
-export const gradingExamAttemptsRelations = relations(gradingExamAttempts, ({ one }) => ({
+export const gradingExamAttemptsRelations = relations(gradingExamAttempts, ({ one, many }) => ({
   exam: one(gradingExams, { fields: [gradingExamAttempts.examId], references: [gradingExams.id] }),
   student: one(students, { fields: [gradingExamAttempts.studentId], references: [students.id] }),
   targetBeltRank: one(beltRanks, { fields: [gradingExamAttempts.targetBeltRankId], references: [beltRanks.id] }),
   grading: one(studentGradings, { fields: [gradingExamAttempts.gradingId], references: [studentGradings.id] }),
+  payments: many(payments),
 }))
 
 export const syllabiRelations = relations(syllabi, ({ one, many }) => ({
@@ -1125,6 +1127,7 @@ export const studentFeePausesRelations = relations(studentFeePauses, ({ one }) =
 }))
 
 export const paymentsRelations = relations(payments, ({ one, many }) => ({
+  gradingAttempt: one(gradingExamAttempts, { fields: [payments.gradingAttemptId], references: [gradingExamAttempts.id] }),
   student: one(students, {
     fields: [payments.studentId],
     references: [students.id],
