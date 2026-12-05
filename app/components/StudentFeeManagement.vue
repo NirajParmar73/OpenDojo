@@ -16,9 +16,7 @@
           <div class="flex gap-2 sm:col-span-2"><UButton type="submit" :loading="saving" :disabled="feeChoice.startsWith('event:')">{{ editingCharge || eventFeeId !== 'new' ? 'Save correction' : 'Add charge' }}</UButton><UButton v-if="editingCharge || eventFeeId !== 'new'" type="button" color="neutral" variant="ghost" @click="resetCharge">Cancel</UButton></div>
           <p class="text-xs text-slate-500 sm:col-span-2">Adding a charge updates the balance. Use Create receipt above to receive payment for this balance.</p>
         </form>
-        <div class="mb-5 flex flex-wrap items-end gap-3"><UFormField label="Register for a camp or event"><USelect v-model="registerEventId" :items="eventOptions" placeholder="Choose an event" /></UFormField><UButton color="neutral" variant="outline" :disabled="!registerEventId" :loading="loadingBooking" @click="openRegistration">Register this student</UButton></div>
-        <form class="mb-5 flex flex-wrap items-end gap-3" @submit.prevent="linkBooking"><UFormField label="Already registered publicly? Booking reference"><UInput v-model="existingBookingReference" required placeholder="EV-..." /></UFormField><UButton type="submit" color="neutral" variant="outline" :loading="linkingBooking">Link existing booking</UButton><p class="w-full text-xs text-slate-500">The single registered student's name and birth date must match this profile. Group bookings remain managed in the event workspace.</p></form>
-        <div v-if="bookingDetail" class="mb-6"><EventBookingForm :key="bookingDetail.event.id" :event="{ ...bookingDetail.event, registrationForms: bookingDetail.registrationPackages }" :students="bookingDetail.students.filter((student: any) => student.id === studentId)" :preselected-student-id="studentId" :portal="false" :can-manage="bookingDetail.canManage" :endpoint="`/api/events/${bookingDetail.event.id}`" @saved="bookingSaved" @cancel="bookingDetail = null" /></div>
+        <StudentCampRegistration ref="campRegistration" class="mb-6" :student-id="studentId" :events="data.events" @saved="bookingSaved" />
       </template>
       <div class="overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b border-slate-200 dark:border-slate-800"><th class="p-2">Fee</th><th class="p-2">Charge</th><th class="p-2">Paid</th><th class="p-2">Due</th><th class="p-2">Actions</th></tr></thead><tbody>
         <tr v-for="row in chargeRows" :key="row.key" class="border-b border-slate-100 dark:border-slate-800"><td class="p-2"><p>{{ row.label }}</p><p v-if="row.version" class="text-xs text-slate-500">Revision {{ row.version }}</p></td><td class="p-2">{{ format(row.amount) }}</td><td class="p-2">{{ format(row.paid) }}</td><td class="p-2">{{ format(row.outstanding) }}</td><td class="p-2"><UButton v-if="data.canManage && row.id && !row.eventBookingId" size="xs" color="neutral" variant="ghost" @click="editCharge(row)">Edit</UButton><UButton v-if="data.canManage && row.eventId" size="xs" color="neutral" variant="ghost" @click="editCampFees(row)">Camp fees</UButton><UButton v-if="row.eventId" :to="`/events/${row.eventId}`" size="xs" color="neutral" variant="ghost">Booking</UButton></td></tr>
@@ -44,9 +42,7 @@ const targetBookingId = ref(0)
 const eventFeeId = ref('new')
 const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 const methods = [{ label: 'Cash', value: 'cash' }, { label: 'Bank transfer / UPI', value: 'bank_transfer' }, { label: 'Card', value: 'card' }, { label: 'Other', value: 'other' }]
-const registerEventId = ref<number | undefined>()
-const bookingDetail = ref<any>(null); const loadingBooking = ref(false)
-const existingBookingReference = ref(''); const linkingBooking = ref(false)
+const campRegistration = ref<{ open: (eventId?: number) => Promise<void> }>()
 const refund = reactive({ receiptId: 0, allocationIndex: 0, amount: 0, refundedOn: today, method: 'cash', reason: '', requestKey: '' })
 const feeOptions = computed(() => [
   ...(data.value?.categories || []).filter((item: any) => targetBookingId.value || !['tuition', 'camp'].includes(item.value)).map((item: any) => ({ label: item.label, value: `category:${item.value}` })),
@@ -55,7 +51,6 @@ const feeOptions = computed(() => [
   ...(data.value?.events || []).filter((event: any) => event.status === 'open' && event.registrationDeadline >= today).map((event: any) => ({ label: `Register · ${event.name}`, value: `event:${event.id}` })),
   ...(data.value?.bookings || []).filter((booking: any) => !data.value?.charges.some((charge: any) => charge.eventBookingId === booking.id)).map((booking: any) => ({ label: `${booking.eventName} · ${booking.reference}`, value: `booking:${booking.id}` })),
 ])
-const eventOptions = computed(() => (data.value?.events || []).filter((event: any) => event.status === 'open' && event.registrationDeadline >= today).map((event: any) => ({ label: event.name, value: event.id })))
 const bookingFeeOptions = computed(() => [{ label: 'General student fee', value: 0 }, ...(data.value?.bookings || []).filter((booking: any) => !['cancelled', 'waitlisted'].includes(booking.status)).map((booking: any) => ({ label: `${booking.eventName} · ${booking.reference}`, value: booking.id }))])
 const targetBooking = computed(() => data.value?.bookings.find((booking: any) => booking.id === targetBookingId.value))
 const eventFeeOptions = computed(() => [{ label: 'Add a new camp fee', value: 'new' }, ...(targetBooking.value?.additionalFees || []).map((fee: any) => ({ label: `${fee.label} · revision ${fee.version}`, value: fee.id }))])
@@ -68,7 +63,7 @@ function resetCharge() { editingCharge.value = null; targetBookingId.value = 0; 
 function resetEventFee() { editingCharge.value = null; eventFeeId.value = 'new'; if (targetBookingId.value && (feeChoice.value.startsWith('booking:') || feeChoice.value.startsWith('event:'))) feeChoice.value = 'category:miscellaneous' }
 function chooseEventFee() { const fee = targetBooking.value?.additionalFees.find((fee: any) => fee.id === eventFeeId.value); if (fee) { feeChoice.value = `category:${fee.type}`; Object.assign(chargeForm, { label: fee.label, amount: fee.amount / 100, reason: '' }) } }
 function chooseFee() {
-  if (feeChoice.value.startsWith('event:')) { targetBookingId.value = 0; registerEventId.value = Number(feeChoice.value.slice(6)); openRegistration(); return }
+  if (feeChoice.value.startsWith('event:')) { targetBookingId.value = 0; campRegistration.value?.open(Number(feeChoice.value.slice(6))); return }
   if (feeChoice.value.startsWith('booking:')) { targetBookingId.value = 0; eventFeeId.value = 'new'; editingCharge.value = null }
   const plan = (data.value?.plans || []).find((plan: any) => `plan:${plan.id}` === feeChoice.value)
   const booking = (data.value?.bookings || []).find((booking: any) => `booking:${booking.id}` === feeChoice.value)
@@ -94,16 +89,7 @@ async function saveCharge() {
     resetCharge(); await updated()
   } catch (cause) { error.value = message(cause) } finally { saving.value = false }
 }
-async function openRegistration() {
-  if (!registerEventId.value) return
-  loadingBooking.value = true; error.value = ''
-  try { bookingDetail.value = await $fetch(`/api/events/${registerEventId.value}`) } catch (cause) { error.value = message(cause) } finally { loadingBooking.value = false }
-}
-async function bookingSaved(booking: any) { bookingDetail.value = null; await updated(); feeChoice.value = `booking:${booking.id}`; chooseFee(); chargeForm.reason = 'Event registration added to student fees' }
-async function linkBooking() {
-  linkingBooking.value = true; error.value = ''
-  try { const booking = await $fetch(`/api/students/${props.studentId}/event-bookings/link`, { method: 'POST', body: { reference: existingBookingReference.value.trim(), reason: 'Administrator linked the existing registration from this student profile' } }); existingBookingReference.value = ''; await bookingSaved(booking) } catch (cause) { error.value = message(cause) } finally { linkingBooking.value = false }
-}
+async function bookingSaved(booking: any) { await updated(); feeChoice.value = `booking:${booking.id}`; chooseFee(); chargeForm.reason = 'Event registration added to student fees' }
 function beginRefund(receiptId: number, index: number, remaining: number) { Object.assign(refund, { receiptId, allocationIndex: index, amount: remaining / 100, refundedOn: today, method: 'cash', reason: '', requestKey: crypto.randomUUID() }) }
 async function saveRefund() {
   refunding.value = true; error.value = ''

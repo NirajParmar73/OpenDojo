@@ -22,7 +22,9 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
   await db.insert(tables.assignments).values({ userId: outsideUser!.id, role: 'dojo_head', scopeType: 'dojo', scopeId: outsideStudent!.dojoId! })
   const port = await new Promise<number>((resolve, reject) => { const socket = createServer(); socket.once('error', reject); socket.listen(0, '127.0.0.1', () => { const address = socket.address(); assert.ok(address && typeof address !== 'string'); socket.close(() => resolve(address.port)) }) })
   const base = `http://127.0.0.1:${port}`
-  const server = spawn(process.execPath.includes('bun') ? 'node' : process.execPath, ['.output/server/index.mjs'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port), NUXT_SESSION_PASSWORD: randomUUID() + randomUUID(), NUXT_SESSION_NAME: 'opendojos-test-session', NUXT_SESSION_COOKIE_SECURE: 'false', NUXT_ENFORCE_APP_SUBDOMAINS: 'false', NUXT_TENANT_BASE_DOMAIN: '', NUXT_PUBLIC_TENANT_BASE_DOMAIN: '', NUXT_APP_URL: base, NUXT_PUBLIC_APP_URL: base } })
+  const development = process.env.COLLECTION_SERVER_DEV === '1'
+  const serverArgs = development ? ['node_modules/nuxt/bin/nuxt.mjs', 'dev', '--no-fork', '--host', '127.0.0.1', '--port', String(port)] : ['.output/server/index.mjs']
+  const server = spawn(process.execPath.includes('bun') ? 'node' : process.execPath, serverArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(development ? { NODE_ENV: 'development', NUXT_BUILD_DIR: '.nuxt-collections-test' } : {}), DATABASE_URL: databaseUrl, HOST: '127.0.0.1', PORT: String(port), NUXT_SESSION_PASSWORD: randomUUID() + randomUUID(), NUXT_SESSION_NAME: 'opendojos-test-session', NUXT_SESSION_COOKIE_SECURE: 'false', NUXT_ENFORCE_APP_SUBDOMAINS: 'false', NUXT_TENANT_BASE_DOMAIN: '', NUXT_PUBLIC_TENANT_BASE_DOMAIN: '', NUXT_APP_URL: base, NUXT_PUBLIC_APP_URL: base } })
   let logs = ''
   server.stdout.on('data', value => { logs = (logs + String(value)).slice(-10000) })
   server.stderr.on('data', value => { logs = (logs + String(value)).slice(-10000) })
@@ -32,7 +34,7 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
   const expectPdf = async (path: string, cookie: string) => { const response = await request(path, {}, cookie); assert.equal(response.status, 200, response.ok ? '' : await response.text()); assert.match(response.headers.get('content-type') || '', /application\/pdf/); const bytes = Buffer.from(await response.arrayBuffer()); assert.ok(bytes.length > 500); assert.equal(bytes.subarray(0, 4).toString(), '%PDF') }
   try {
     let ready = false
-    for (let attempt = 0; attempt < 120; attempt++) { if (server.exitCode !== null) throw new Error(`Built server exited: ${logs}`); try { if ((await request('/api/health')).ok) { ready = true; break } } catch { /* wait for the owned test server */ } await new Promise(resolve => setTimeout(resolve, 500)) }
+    for (let attempt = 0; attempt < (development ? 480 : 120); attempt++) { if (server.exitCode !== null) throw new Error(`Test server exited: ${logs}`); try { if ((await request('/api/health')).ok) { ready = true; break } } catch { /* wait for the owned test server */ } await new Promise(resolve => setTimeout(resolve, 500)) }
     assert.ok(ready, `Server did not start: ${logs}`)
     const ownerCookie = await login(ownerId)
     const managerCookie = await login(managerId)
@@ -184,16 +186,39 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     console.log('PASS: simple monthly-first receipt SSR, one-save draft fees, monthly/camp/grading table routing, retry protection, rollback, receipt PDF and grading refund integrity')
     if (process.env.RECEIPT_BROWSER_TEST === '1') {
       const { checkReceiptBrowser } = await import('./receipt-browser')
+      const stateUser = await db.query.users.findFirst({ where: eq(tables.users.role, 'state_head') })
+      assert.ok(stateUser)
+      await db.update(tables.users).set({ passwordHash }).where(eq(tables.users.id, stateUser.id))
+      const stateCookie = await login(stateUser.id)
+      const [browserStudent] = await db.insert(tables.students).values({ organizationId, dojoId: student!.dojoId, firstName: 'Browser', lastName: 'Player', dateOfBirth: new Date('2010-01-01T12:00:00Z') }).returning()
+      const monthlyAssignment = await db.query.studentFeeAssignments.findFirst({ where: eq(tables.studentFeeAssignments.id, monthly.id) })
+      assert.ok(monthlyAssignment)
+      await db.insert(tables.studentFeeAssignments).values({ studentId: browserStudent!.id, feePlanId: monthlyAssignment.feePlanId, startDate: new Date(`${today.slice(0, 7)}-01T00:00:00Z`) })
+      await db.insert(tables.feePlans).values({ organizationId, dojoId: student!.dojoId, name: 'Browser camp fee', category: 'camp', frequency: 'one-time', amount: 10000 })
+      const browserCampResponse = await request('/api/events', json('POST', { ...eventBody, name: 'Browser booking link camp', prices: { ...eventBody.prices, student: 10000 } }), stateCookie)
+      assert.equal(browserCampResponse.status, 200, await browserCampResponse.clone().text())
+      const browserCamp = await browserCampResponse.json() as any
+      const [guestBooking] = await db.insert(tables.eventBookings).values({ eventId: browserCamp.id, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'pending', guestProfile: { dateOfBirth: '2010-01-01', membershipNumber: '', dojoName: 'Public club', state: 'Gujarat', country: 'India' }, attendees: [{ id: randomUUID(), type: 'student', name: 'Browser Player', dateOfBirth: '2010-01-01', relationship: '', phone: '', email: '', meal: '', medicalNotes: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '', checkedInAt: null }], prices: { ...eventBody.prices, student: 10000 }, consent: { name: 'Parent', phone: '9000000000', accepted: true } }).returning()
       const beforeBrowser = { charges: (await db.select().from(tables.studentFeeCharges)).length, receipts: (await db.select().from(tables.feeCollections)).length }
-      const browserReceiptId = await checkReceiptBrowser(base, managerCookie, studentId, async () => {
+      const browserReceipts = await checkReceiptBrowser(base, stateCookie, browserStudent!.id, async () => {
         assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges)
         assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts)
-      })
-      const browserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceiptId) })
+      }, guestBooking!.reference, 'Browser camp fee')
+      const browserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.receiptId) })
       assert.equal(browserReceipt!.amount, 1750)
       assert.equal(browserReceipt!.allocations.length, 2)
       assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges + 1)
-      await expectPdf(`/api/fee-collections/${browserReceiptId}/receipt`, managerCookie)
+      await expectPdf(`/api/fee-collections/${browserReceipts.receiptId}/receipt`, stateCookie)
+      assert.ok(browserReceipts.campReceiptId)
+      const campBrowserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.campReceiptId) })
+      assert.equal(campBrowserReceipt!.amount, 500)
+      assert.equal(campBrowserReceipt!.allocations.length, 1)
+      assert.equal(campBrowserReceipt!.allocations[0]!.bookingId, guestBooking!.id)
+      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.studentId, browserStudent!.id)
+      const campBrowserDetail = await (await request(`/api/events/${browserCamp.id}`, {}, stateCookie)).json() as any
+      assert.equal(campBrowserDetail.finances.collected, 500)
+      assert.equal(campBrowserDetail.bookings[0].balance.outstanding, 9500)
+      await expectPdf(`/api/fee-collections/${browserReceipts.campReceiptId}/receipt`, stateCookie)
     }
   } finally { server.kill(); await new Promise<void>(resolve => { if (server.exitCode !== null) resolve(); else server.once('exit', () => resolve()) }) }
 }

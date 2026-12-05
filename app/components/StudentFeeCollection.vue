@@ -24,12 +24,12 @@
                 <div class="mb-3 flex items-center justify-between gap-3"><h4 class="text-sm font-semibold">Additional fee {{ index + 1 }}</h4><UButton type="button" color="neutral" variant="ghost" icon="i-lucide-x" :aria-label="`Remove additional fee ${index + 1}`" @click="() => { rows = rows.filter(item => item.key !== row.key) }" /></div>
                 <div class="grid gap-3 sm:grid-cols-2">
                   <UFormField label="Fee" required :class="isCamp(row) || isGrading(row) ? '' : 'sm:col-span-2'"><USelectMenu v-model="row.choice" :items="feeOptions" value-key="value" placeholder="Search fees" required class="w-full" @update:model-value="chooseFee(row)" /></UFormField>
-                  <UFormField v-if="isCamp(row)" label="Camp / event booking" required><USelect v-model="row.bookingId" :items="bookingOptions" placeholder="Choose a booking" required class="w-full" @update:model-value="chooseBooking(row)" /></UFormField>
+                  <UFormField v-if="isCamp(row)" label="Camp / event booking" required :error="!row.bookingId ? 'Select a booking, or register or link one below.' : undefined"><USelect v-model="row.bookingId" :items="bookingOptions" placeholder="Choose a booking" required class="w-full" @update:model-value="chooseBooking(row)" /></UFormField>
                   <UFormField v-if="isGrading(row)" label="Grading exam"><USelect v-model="row.gradingAttemptId" :items="gradingOptions" class="w-full" @update:model-value="chooseGrading(row)" /></UFormField>
                   <UFormField label="Description" required><UInput v-model="row.label" :disabled="!!existingSource(row)" maxlength="200" required class="w-full" /></UFormField>
                   <UFormField label="Amount received" required><UInput v-model.number="row.amount" type="number" min="0.01" :max="existingSource(row)?.outstanding / 100 || undefined" step="0.01" required class="w-full" /></UFormField>
                   <p v-if="existingSource(row)" class="text-xs text-slate-500 sm:col-span-2">Outstanding: {{ format(existingSource(row).outstanding) }}</p>
-                  <p v-if="isCamp(row) && !bookingOptions.length" class="text-sm text-slate-500 sm:col-span-2">Register or link this student's camp booking under Manage fees and refunds below before collecting its fee.</p>
+                  <div v-if="isCamp(row)" class="space-y-2 sm:col-span-2"><p v-if="!bookingOptions.length" class="text-sm text-slate-500">There is no unpaid camp booking linked to this student. Register or link a booking to receive its payment. For a new charge on an already paid booking, use Camp fees under Manage fees and refunds.</p><UButton type="button" color="neutral" variant="outline" size="sm" @click="prepareCampBooking(row)">Register or link booking</UButton></div>
                 </div>
               </div>
             </section>
@@ -40,8 +40,9 @@
             </div>
             <details class="text-sm"><summary class="cursor-pointer text-slate-500">Reference and notes (optional)</summary><div class="mt-3 grid gap-3 sm:grid-cols-2"><UFormField label="Reference"><UInput v-model="collection.reference" maxlength="200" class="w-full" /></UFormField><UFormField label="Notes"><UInput v-model="collection.notes" maxlength="2000" class="w-full" /></UFormField></div></details>
           </fieldset>
-          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary/5 p-4"><p class="font-semibold">Total: {{ format(total) }}</p><UButton type="submit" icon="i-lucide-receipt-text" :loading="saving" :disabled="!total || (includeMonthly && !tuition.assignmentId)">Save receipt</UButton></div>
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary/5 p-4"><p class="font-semibold">Total: {{ format(total) }}</p><UButton type="submit" icon="i-lucide-receipt-text" :loading="saving" :disabled="!total || (includeMonthly && !tuition.assignmentId) || missingCampBooking">Save receipt</UButton></div>
         </form>
+        <StudentCampRegistration v-if="data.canManage && campBookingRowKey" ref="campRegistration" class="mt-5" :student-id="studentId" :events="data.events" @saved="campBookingSaved" />
         <p v-else class="text-sm text-slate-500">You can view this student's fees. Creating receipts requires an administrator for their territory.</p>
       </template>
     </UCard>
@@ -59,6 +60,9 @@ const includeMonthly = ref(!props.sourcePaymentId && !props.sourceCollectionId)
 const tuition = reactive({ assignmentId: 0, billingPeriod: today.slice(0, 7), amount: undefined as number | undefined })
 const collection = reactive({ receivedOn: today, method: 'cash', reference: '', notes: '' })
 const rows = ref<FeeRow[]>([])
+const campBookingRowKey = ref('')
+const campRegistration = ref<{ open: (eventId?: number) => Promise<void> }>()
+watch(() => rows.value.some(row => row.key === campBookingRowKey.value && isCamp(row)), active => { if (!active) campBookingRowKey.value = '' })
 const saving = ref(false); const error = ref(''); const lastReceipt = ref<any>(null); const managementVersion = ref(0)
 const methods = [{ label: 'Cash', value: 'cash' }, { label: 'Bank transfer / UPI', value: 'bank_transfer' }, { label: 'Card', value: 'card' }, { label: 'Other', value: 'other' }]
 let requestKey = ''
@@ -81,6 +85,7 @@ const feeOptions = computed(() => [
   ...(data.value?.gradings || []).filter((item: any) => item.outstanding > 0).map((item: any) => ({ label: `${item.label} ? grading ? ${format(item.outstanding)} due`, value: `grading:${item.id}` })),
 ])
 const total = computed(() => rows.value.reduce((sum, row) => sum + minor(row.amount), 0) + (includeMonthly.value ? minor(tuition.amount) : 0))
+const missingCampBooking = computed(() => rows.value.some(row => isCamp(row) && !row.bookingId))
 function minor(value?: number) { return Math.round((Number(value) || 0) * 100) }
 function format(amount: number) { return new Intl.NumberFormat('en-IN', { style: 'currency', currency: data.value?.currency || 'INR' }).format((amount || 0) / 100) }
 function plan(row: FeeRow) { return data.value?.plans.find((item: any) => `plan:${item.id}` === row.choice) }
@@ -120,6 +125,20 @@ function chooseFee(row: FeeRow) {
   row.amount = source ? source.outstanding / 100 : plan(row) ? plan(row).amount / 100 : undefined
 }
 function chooseBooking(row: FeeRow) { const source = existingSource(row); row.label = source ? `${source.eventName} ? ${source.reference}` : 'Camp / event'; row.amount = source ? source.outstanding / 100 : undefined }
+async function prepareCampBooking(row: FeeRow) {
+  campBookingRowKey.value = row.key
+  await nextTick()
+  await campRegistration.value?.open()
+}
+async function campBookingSaved(booking: any) {
+  try {
+    await refresh()
+    const row = rows.value.find(row => row.key === campBookingRowKey.value)
+    const option = bookingOptions.value.find((option: any) => option.value === booking.id)
+    if (row && option) { row.bookingId = booking.id; chooseBooking(row); error.value = ''; campBookingRowKey.value = '' }
+    else error.value = 'The booking is linked, but has no payable balance. Add any new camp charge under Manage fees and refunds first.'
+  } catch (cause) { error.value = apiErrorMessage(cause) }
+}
 function chooseGrading(row: FeeRow) { const source = existingSource(row); row.label = source?.label || 'Grading exam'; row.amount = source ? source.outstanding / 100 : undefined }
 function receiptLine(row: FeeRow) {
   if (!row.choice || !minor(row.amount)) throw new Error('Choose a fee and enter its amount for every additional row.')
@@ -127,7 +146,7 @@ function receiptLine(row: FeeRow) {
   if (row.choice.startsWith('charge:')) return { chargeId: Number(row.choice.slice(7)), amount }
   if (row.choice.startsWith('booking:') || isCamp(row)) {
     const bookingId = row.choice.startsWith('booking:') ? Number(row.choice.slice(8)) : row.bookingId
-    if (!bookingId) throw new Error('Choose a registered camp or event booking.')
+    if (!bookingId) throw new Error('Select a camp booking, or use Register or link booking below before saving.')
     return { bookingId, amount }
   }
   if (row.choice.startsWith('grading:') || (isGrading(row) && row.gradingAttemptId)) return { gradingAttemptId: row.choice.startsWith('grading:') ? Number(row.choice.slice(8)) : row.gradingAttemptId, amount }
@@ -142,7 +161,7 @@ async function saveReceipt() {
     if (!lines.length) throw new Error('Enter an amount to receive.')
     requestKey ||= crypto.randomUUID()
     lastReceipt.value = await $fetch(`/api/students/${props.studentId}/collections`, { method: 'POST', body: { ...collection, requestKey, lines, sourcePaymentId: props.sourcePaymentId, sourceCollectionId: props.sourceCollectionId } })
-    rows.value = []; collection.reference = ''; collection.notes = ''; requestKey = ''
+    rows.value = []; campBookingRowKey.value = ''; collection.reference = ''; collection.notes = ''; requestKey = ''
     await refresh().catch(() => {})
     chooseMonthlyAmount(); managementVersion.value++; emit('saved')
   } catch (cause: any) { error.value = apiErrorMessage(cause) } finally { saving.value = false }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 
 // Uses an isolated Chrome profile and the disposable integration-test server.
-export async function checkReceiptBrowser(base: string, cookie: string, studentId: number, checkDraft: () => Promise<void>) {
+export async function checkReceiptBrowser(base: string, cookie: string, studentId: number, checkDraft: () => Promise<void>, campReference?: string, campFeeLabel = 'Camp / event') {
   const executable = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
   assert.ok(existsSync(executable), 'Chrome is required for the requested browser check')
   const profile = mkdtempSync(join(tmpdir(), 'opendojo-receipt-browser-'))
@@ -15,11 +15,12 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
   let socket: WebSocket | undefined
   let failureDetails: (() => Promise<string>) | undefined
   let commandId = 0
+  const browserErrors: string[] = []
   const requests = new Map<number, { resolve: (value: any) => void, reject: (error: Error) => void }>()
   const pause = () => new Promise(resolve => setTimeout(resolve, 100))
   const until = async (condition: () => boolean | Promise<boolean>, label: string) => {
-    for (let index = 0; index < 300; index++) { if (await condition()) return; await pause() }
-    throw new Error(`Timed out: ${label}${failureDetails ? `\n${await failureDetails().catch(() => '')}` : ''}`)
+    for (let index = 0; index < (process.env.COLLECTION_SERVER_DEV === '1' ? 1200 : 300); index++) { if (await condition()) return; await pause() }
+    throw new Error(`Timed out: ${label}${failureDetails ? `\n${await failureDetails().catch(() => '')}` : ''}\n${browserErrors.join('\n')}`)
   }
   try {
     const portFile = join(profile, 'DevToolsActivePort')
@@ -35,6 +36,7 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     await new Promise<void>((resolve, reject) => { socket!.addEventListener('open', () => resolve(), { once: true }); socket!.addEventListener('error', () => reject(new Error('Chrome connection failed')), { once: true }) })
     socket.addEventListener('message', event => {
       const result = JSON.parse(String(event.data))
+      if (result.method === 'Runtime.exceptionThrown') browserErrors.push(result.params.exceptionDetails.exception?.description || result.params.exceptionDetails.text)
       const pending = requests.get(result.id)
       if (!pending) return
       requests.delete(result.id)
@@ -56,7 +58,10 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     const click = async (element: string) => {
       let position
       try {
-        position = await evaluate(`(() => { const element = ${element}; if (!element) throw new Error('Button not found'); element.scrollIntoView({ block: 'center' }); const rect = element.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; })()`)
+        await until(async () => {
+          position = await evaluate(`(async () => { const element = ${element}; if (!element) return null; element.scrollIntoView({ behavior: 'instant', block: 'center' }); await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))); const rect = element.getBoundingClientRect(); const point = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; return element.contains(document.elementFromPoint(point.x, point.y)) ? point : null; })()`)
+          return !!position
+        }, 'button ready to click')
       } catch {
         writeFileSync('.cache/simple-receipt-browser-failure.html', await evaluate('document.documentElement.outerHTML'))
         throw new Error(`Could not click: ${element}\n${await failureDetails!()}`)
@@ -71,7 +76,8 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     await send('Network.setCookies', { cookies: cookie.split('; ').map(part => { const separator = part.indexOf('='); const name = part.slice(0, separator); return { name, value: part.slice(separator + 1), url: base, path: '/', secure: name.startsWith('__Host-') || name.startsWith('__Secure-') } }) })
     await send('Page.navigate', { url: `${base}/fees?id=${studentId}` })
     const form = 'Array.from(document.querySelectorAll(\'form\')).find(form => form.textContent.includes(\'Monthly fees\') && form.textContent.includes(\'Save receipt\'))'
-    await until(() => evaluate(`!!document.querySelector('#__nuxt')?.__vue_app__ && !!(${form})`), 'receipt hydration')
+    const hydrated = 'document.querySelector(\'#__nuxt\')?.__vue_app__?.config.globalProperties.$nuxt?.isHydrating === false'
+    await until(() => evaluate(`${hydrated} && !!(${form})`), 'receipt hydration')
     assert.equal(await evaluate(`(${form}).querySelector('[role="checkbox"]').getAttribute('aria-checked')`), 'true')
     assert.equal(await evaluate(`(${form}).querySelectorAll('h4').length`), 0)
     const addButton = `Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Add fees')`
@@ -97,9 +103,43 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     const receiptHref = await evaluate('Array.from(document.querySelectorAll(\'a\')).find(link => link.textContent.includes(\'Download receipt\'))?.getAttribute(\'href\')')
     const match = /\/api\/fee-collections\/(\d+)\/receipt/.exec(receiptHref || '')
     assert.ok(match, 'Saved receipt PDF link is shown')
+    const receiptId = Number(match[1])
+    let campReceiptId: number | undefined
+    if (campReference) {
+      await send('Page.navigate', { url: `${base}/receipts` })
+      const original = `document.querySelector('a[href="/api/fee-collections/${receiptId}/receipt"]').parentElement.parentElement`
+      await until(() => evaluate(`location.pathname === '/receipts' && ${hydrated} && !!document.querySelector('a[href="/api/fee-collections/${receiptId}/receipt"]')`), 'receipts page')
+      await click(`Array.from((${original}).querySelectorAll('button')).find(button => button.textContent.includes('Edit / Add fees'))`)
+      await until(() => evaluate(`!!(${form})`), 'receipt editor')
+      assert.equal(await evaluate(`(${form}).querySelector('[role="checkbox"]').getAttribute('aria-checked')`), 'false', 'Editing does not repeat monthly fees')
+      await click(addButton)
+      await until(() => evaluate(`(${form}).querySelectorAll('h4').length === 1`), 'camp fee row')
+      await click(`(${row}).querySelector('button[aria-haspopup="listbox"]')`)
+      await until(() => evaluate(`Array.from(document.querySelectorAll('[role=option]')).some(option => option.textContent.trim() === ${JSON.stringify(campFeeLabel)})`), 'camp fee option')
+      await click(`Array.from(document.querySelectorAll('[role=option]')).find(option => option.textContent.trim() === ${JSON.stringify(campFeeLabel)})`)
+      await until(() => evaluate(`(${row}).textContent.includes('Select a booking, or register or link one below.')`), 'missing booking guidance')
+      await setValue(`(${row}).querySelector('input[type=number]')`, '5.00')
+      const saveButton = `Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Save receipt')`
+      assert.equal(await evaluate(`(${saveButton}).disabled`), true, 'A missing booking is caught before submitting')
+      await click(`Array.from((${row}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Register or link booking')`)
+      const panel = 'Array.from(document.querySelectorAll(\'section\')).find(section => section.querySelector(\'h4\')?.textContent === \'Register or link a camp booking\')'
+      await until(() => evaluate(`!!(${panel})`), 'inline camp booking tools')
+      assert.equal(await evaluate(`!!(${panel}).closest('form')`), false, 'Booking forms are outside the receipt form')
+      await setValue(`(${panel}).querySelector('input[placeholder="EV-..."]')`, campReference)
+      await click(`Array.from((${panel}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Link existing booking')`)
+      await until(() => evaluate(`!!(${form}) && !(${saveButton}).disabled && (${row}).querySelector('input[type=number]').value === '100'`), 'linked booking automatically selected with its balance')
+      await setValue(`(${row}).querySelector('input[type=number]')`, '5.00')
+      await click(saveButton)
+      await until(() => evaluate('document.body.textContent.includes(\'Receipt saved\')'), 'saving the camp receipt')
+      const campHref = await evaluate('Array.from(document.querySelectorAll(\'a\')).find(link => link.textContent.includes(\'Download receipt\'))?.getAttribute(\'href\')')
+      const campMatch = /\/api\/fee-collections\/(\d+)\/receipt/.exec(campHref || '')
+      assert.ok(campMatch)
+      campReceiptId = Number(campMatch[1])
+      console.log('PASS: state admin receipt editing, missing-booking guidance, inline public booking linkage, automatic balance selection and camp payment save')
+    }
     console.log('PASS: browser monthly default, add/remove fee rows, unsaved draft isolation and one-click receipt save')
     await send('Browser.close').catch(() => {})
-    return Number(match[1])
+    return { receiptId, campReceiptId }
   } finally {
     socket?.close()
     await new Promise<void>(resolve => { if (chrome.exitCode !== null) resolve(); else { const timer = setTimeout(resolve, 5000); chrome.once('exit', () => { clearTimeout(timer); resolve() }) } })
