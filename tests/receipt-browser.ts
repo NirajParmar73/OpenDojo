@@ -109,6 +109,16 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
       await send('Page.navigate', { url: `${base}/receipts` })
       const original = `document.querySelector('a[href="/api/fee-collections/${receiptId}/receipt"]').parentElement.parentElement`
       await until(() => evaluate(`location.pathname === '/receipts' && ${hydrated} && !!document.querySelector('a[href="/api/fee-collections/${receiptId}/receipt"]')`), 'receipts page')
+      assert.equal(await evaluate('document.querySelectorAll(\'table\').length'), 1, 'One unified receipts table')
+      assert.equal(await evaluate('document.querySelector(\'table\').textContent.includes(\'RCP-UNIFIED-LIST\')'), true)
+      const receiptKeys = await evaluate('Array.from(document.querySelectorAll(\'tr[data-receipt-key]\')).map(row => row.dataset.receiptKey)') as string[]
+      assert.equal(new Set(receiptKeys).size, receiptKeys.length, 'Payment and collection IDs cannot collide')
+      const dates = await evaluate('Array.from(document.querySelectorAll(\'tr[data-receipt-date]\')).map(row => row.dataset.receiptDate)') as string[]
+      assert.deepEqual(dates, [...dates].sort().reverse())
+      await click(`Array.from((${original}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Refund')`)
+      await until(() => evaluate('Array.from(document.querySelectorAll(\'details\')).some(details => details.open && details.querySelector(\'summary\')?.textContent === \'Manage fees and refunds\')'), 'collection refund opens fee and refund controls')
+      await click('document.querySelector(\'[role=dialog]\').querySelector(\'button[aria-label="Close"]\')')
+      await until(() => evaluate('!document.querySelector(\'[role=dialog]\')'), 'closing refund editor')
       await click(`Array.from((${original}).querySelectorAll('button')).find(button => button.textContent.includes('Edit / Add fees'))`)
       await until(() => evaluate(`!!(${form})`), 'receipt editor')
       assert.equal(await evaluate(`(${form}).querySelector('[role="checkbox"]').getAttribute('aria-checked')`), 'false', 'Editing does not repeat monthly fees')
@@ -117,13 +127,19 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
       await click(`(${row}).querySelector('button[aria-haspopup="listbox"]')`)
       await until(() => evaluate(`Array.from(document.querySelectorAll('[role=option]')).some(option => option.textContent.trim() === ${JSON.stringify(campFeeLabel)})`), 'camp fee option')
       await click(`Array.from(document.querySelectorAll('[role=option]')).find(option => option.textContent.trim() === ${JSON.stringify(campFeeLabel)})`)
-      await until(() => evaluate(`(${row}).textContent.includes('Select a booking, or register or link one below.')`), 'missing booking guidance')
+      await until(() => evaluate(`(${row}).textContent.includes('Choose a camp or event')`), 'camp selection placeholder')
       await setValue(`(${row}).querySelector('input[type=number]')`, '5.00')
       const saveButton = `Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Save receipt')`
       assert.equal(await evaluate(`(${saveButton}).disabled`), true, 'A missing booking is caught before submitting')
-      await click(`Array.from((${row}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Register or link booking')`)
+      await click(`(${row}).querySelectorAll('button[aria-haspopup="listbox"]')[1]`)
+      const campOption = 'Array.from(document.querySelectorAll(\'[role=option]\')).find(option => option.textContent.includes(\'Browser booking link camp - Registration needed\'))'
+      await until(() => evaluate(`!!(${campOption})`), 'unregistered camp is listed in the camp dropdown')
+      const campScreenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+      writeFileSync('.cache/camp-event-dropdown.png', Buffer.from(campScreenshot.data, 'base64'))
+      await click(campOption)
       const panel = 'Array.from(document.querySelectorAll(\'section\')).find(section => section.querySelector(\'h4\')?.textContent === \'Register or link a camp booking\')'
       await until(() => evaluate(`!!(${panel})`), 'inline camp booking tools')
+      await until(() => evaluate(`(${panel}).textContent.includes('Register for this event')`), 'selected camp registration opens automatically')
       assert.equal(await evaluate(`!!(${panel}).closest('form')`), false, 'Booking forms are outside the receipt form')
       await setValue(`(${panel}).querySelector('input[placeholder="EV-..."]')`, campReference)
       await click(`Array.from((${panel}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Link existing booking')`)
@@ -135,7 +151,7 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
       const campMatch = /\/api\/fee-collections\/(\d+)\/receipt/.exec(campHref || '')
       assert.ok(campMatch)
       campReceiptId = Number(campMatch[1])
-      console.log('PASS: state admin receipt editing, missing-booking guidance, inline public booking linkage, automatic balance selection and camp payment save')
+      console.log('PASS: state admin receipt editing, camp list without student bookings, selected-camp registration, public booking linkage, automatic balance selection and camp payment save')
     }
     console.log('PASS: browser monthly default, add/remove fee rows, unsaved draft isolation and one-click receipt save')
     await send('Browser.close').catch(() => {})

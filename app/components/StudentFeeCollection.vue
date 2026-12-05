@@ -23,13 +23,13 @@
               <div v-for="(row, index) in rows" :key="row.key" class="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
                 <div class="mb-3 flex items-center justify-between gap-3"><h4 class="text-sm font-semibold">Additional fee {{ index + 1 }}</h4><UButton type="button" color="neutral" variant="ghost" icon="i-lucide-x" :aria-label="`Remove additional fee ${index + 1}`" @click="() => { rows = rows.filter(item => item.key !== row.key) }" /></div>
                 <div class="grid gap-3 sm:grid-cols-2">
-                  <UFormField label="Fee" required :class="isCamp(row) || isGrading(row) ? '' : 'sm:col-span-2'"><USelectMenu v-model="row.choice" :items="feeOptions" value-key="value" placeholder="Search fees" required class="w-full" @update:model-value="chooseFee(row)" /></UFormField>
-                  <UFormField v-if="isCamp(row)" label="Camp / event booking" required :error="!row.bookingId ? 'Select a booking, or register or link one below.' : undefined"><USelect v-model="row.bookingId" :items="bookingOptions" placeholder="Choose a booking" required class="w-full" @update:model-value="chooseBooking(row)" /></UFormField>
+                  <UFormField label="Fee" required :class="isGrading(row) ? '' : 'sm:col-span-2'"><USelectMenu v-model="row.choice" :items="feeOptions" value-key="value" placeholder="Search fees" required class="w-full" @update:model-value="chooseFee(row)" /></UFormField>
+                  <UFormField v-if="isCamp(row)" label="Camp / event" required class="sm:col-span-2"><USelectMenu v-model="row.eventId" :items="campOptions" value-key="value" placeholder="Choose a camp or event" required class="w-full" :ui="{ itemLabel: 'whitespace-normal' }" @update:model-value="chooseCamp(row)" /></UFormField>
                   <UFormField v-if="isGrading(row)" label="Grading exam"><USelect v-model="row.gradingAttemptId" :items="gradingOptions" class="w-full" @update:model-value="chooseGrading(row)" /></UFormField>
                   <UFormField label="Description" required><UInput v-model="row.label" :disabled="!!existingSource(row)" maxlength="200" required class="w-full" /></UFormField>
                   <UFormField label="Amount received" required><UInput v-model.number="row.amount" type="number" min="0.01" :max="existingSource(row)?.outstanding / 100 || undefined" step="0.01" required class="w-full" /></UFormField>
                   <p v-if="existingSource(row)" class="text-xs text-slate-500 sm:col-span-2">Outstanding: {{ format(existingSource(row).outstanding) }}</p>
-                  <div v-if="isCamp(row)" class="space-y-2 sm:col-span-2"><p v-if="!bookingOptions.length" class="text-sm text-slate-500">There is no unpaid camp booking linked to this student. Register or link a booking to receive its payment. For a new charge on an already paid booking, use Camp fees under Manage fees and refunds.</p><UButton type="button" color="neutral" variant="outline" size="sm" @click="prepareCampBooking(row)">Register or link booking</UButton></div>
+                  <div v-if="isCamp(row)" class="space-y-2 sm:col-span-2"><p v-if="!campOptions.length" class="text-sm text-slate-500">No camps or events are available for this student's territory. Check Events &amp; camps.</p><p v-else-if="campHelp(row)" class="text-sm text-slate-500">{{ campHelp(row) }}</p><UButton v-if="row.eventId && !row.bookingId" type="button" color="neutral" variant="outline" size="sm" @click="prepareCampBooking(row)">Register or link booking</UButton></div>
                 </div>
               </div>
             </section>
@@ -42,17 +42,17 @@
           </fieldset>
           <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-primary/5 p-4"><p class="font-semibold">Total: {{ format(total) }}</p><UButton type="submit" icon="i-lucide-receipt-text" :loading="saving" :disabled="!total || (includeMonthly && !tuition.assignmentId) || missingCampBooking">Save receipt</UButton></div>
         </form>
-        <StudentCampRegistration v-if="data.canManage && campBookingRowKey" ref="campRegistration" class="mt-5" :student-id="studentId" :events="data.events" @saved="campBookingSaved" />
-        <p v-else class="text-sm text-slate-500">You can view this student's fees. Creating receipts requires an administrator for their territory.</p>
+        <StudentCampRegistration v-if="data.canManage && campBookingRowKey" :key="`${campBookingRowKey}-${campBookingEventId}`" ref="campRegistration" class="mt-5" :student-id="studentId" :events="data.events" :event-id="campBookingEventId" @saved="campBookingSaved" />
+        <p v-if="!data.canManage" class="text-sm text-slate-500">You can view this student's fees. Creating receipts requires an administrator for their territory.</p>
       </template>
     </UCard>
-    <details v-if="data" class="rounded-xl border border-slate-200 p-4 dark:border-slate-800"><summary class="cursor-pointer text-sm font-medium">Manage fees and refunds</summary><StudentFeeManagement :key="managementVersion" class="mt-4" :student-id="studentId" :source-payment-id="sourcePaymentId" :source-collection-id="sourceCollectionId" @saved="refresh(); emit('saved')" /></details>
+    <details v-if="data" :open="showManagement" class="rounded-xl border border-slate-200 p-4 dark:border-slate-800"><summary class="cursor-pointer text-sm font-medium">Manage fees and refunds</summary><StudentFeeManagement :key="managementVersion" class="mt-4" :student-id="studentId" :source-payment-id="sourcePaymentId" :source-collection-id="sourceCollectionId" @saved="refresh(); emit('saved')" /></details>
   </div>
 </template>
 
 <script setup lang="ts">
-type FeeRow = { key: string, choice: string, label: string, amount: number | undefined, bookingId: number, gradingAttemptId: number }
-const props = defineProps<{ studentId: number, sourcePaymentId?: number, sourceCollectionId?: number }>()
+type FeeRow = { key: string, choice: string, label: string, amount: number | undefined, eventId?: number, bookingId: number, gradingAttemptId: number }
+const props = defineProps<{ studentId: number, sourcePaymentId?: number, sourceCollectionId?: number, showManagement?: boolean }>()
 const emit = defineEmits<{ saved: [] }>()
 const { data, pending, error: loadError, refresh } = await useFetch<any>(() => `/api/students/${props.studentId}/collections`)
 const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
@@ -61,6 +61,7 @@ const tuition = reactive({ assignmentId: 0, billingPeriod: today.slice(0, 7), am
 const collection = reactive({ receivedOn: today, method: 'cash', reference: '', notes: '' })
 const rows = ref<FeeRow[]>([])
 const campBookingRowKey = ref('')
+const campBookingEventId = computed(() => rows.value.find(row => row.key === campBookingRowKey.value)?.eventId)
 const campRegistration = ref<{ open: (eventId?: number) => Promise<void> }>()
 watch(() => rows.value.some(row => row.key === campBookingRowKey.value && isCamp(row)), active => { if (!active) campBookingRowKey.value = '' })
 const saving = ref(false); const error = ref(''); const lastReceipt = ref<any>(null); const managementVersion = ref(0)
@@ -76,6 +77,11 @@ watch(() => data.value, value => {
 }, { immediate: true })
 const assignmentOptions = computed(() => (data.value?.assignments || []).map((item: any) => ({ label: item.label, value: item.id })))
 const bookingOptions = computed(() => (data.value?.bookings || []).filter((item: any) => !['cancelled', 'waitlisted'].includes(item.status) && item.outstanding > 0).map((item: any) => ({ label: `${item.eventName} ? ${item.reference}`, value: item.id })))
+const campOptions = computed(() => (data.value?.events || []).map((event: any) => {
+  const booking = campBooking(event.id)
+  const status = booking ? booking.outstanding > 0 ? `${format(booking.outstanding)} due` : 'Fully paid' : (data.value?.bookings || []).some((booking: any) => booking.eventId === event.id && booking.status === 'waitlisted') ? 'Waitlisted' : event.status !== 'open' || event.registrationDeadline < today ? 'Registration closed' : 'Registration needed'
+  return { label: `${event.name} - ${status}`, value: event.id }
+}))
 const gradingOptions = computed(() => [{ label: 'Other grading fee', value: 0 }, ...(data.value?.gradings || []).filter((item: any) => item.outstanding > 0).map((item: any) => ({ label: item.label, value: item.id }))])
 const feeOptions = computed(() => [
   ...(data.value?.categories || []).filter((item: any) => item.value !== 'tuition').map((item: any) => ({ label: item.label, value: `category:${item.value}` })),
@@ -85,13 +91,20 @@ const feeOptions = computed(() => [
   ...(data.value?.gradings || []).filter((item: any) => item.outstanding > 0).map((item: any) => ({ label: `${item.label} ? grading ? ${format(item.outstanding)} due`, value: `grading:${item.id}` })),
 ])
 const total = computed(() => rows.value.reduce((sum, row) => sum + minor(row.amount), 0) + (includeMonthly.value ? minor(tuition.amount) : 0))
-const missingCampBooking = computed(() => rows.value.some(row => isCamp(row) && !row.bookingId))
+const missingCampBooking = computed(() => rows.value.some(row => isCamp(row) && (!row.bookingId || !existingSource(row)?.outstanding)))
 function minor(value?: number) { return Math.round((Number(value) || 0) * 100) }
 function format(amount: number) { return new Intl.NumberFormat('en-IN', { style: 'currency', currency: data.value?.currency || 'INR' }).format((amount || 0) / 100) }
 function plan(row: FeeRow) { return data.value?.plans.find((item: any) => `plan:${item.id}` === row.choice) }
 function category(row: FeeRow) { return plan(row)?.category || row.choice.replace('category:', '') }
 function isCamp(row: FeeRow) { return category(row) === 'camp' }
 function isGrading(row: FeeRow) { return category(row) === 'grading_exam' }
+function campBooking(eventId: number) { return data.value?.bookings.find((booking: any) => booking.eventId === eventId && !['cancelled', 'waitlisted'].includes(booking.status)) }
+function campHelp(row: FeeRow) {
+  if (!row.eventId) return 'Choose the camp or event to collect fees for.'
+  if (row.bookingId) return existingSource(row)?.outstanding ? '' : 'This booking is fully paid. Add any extra camp charge under Manage fees and refunds first.'
+  if (data.value?.bookings.some((booking: any) => booking.eventId === row.eventId && booking.status === 'waitlisted')) return 'This student is waitlisted. Promote the booking in Events & camps before collecting payment.'
+  return 'Complete registration for this camp, or link the student\'s existing booking below. Its outstanding fee will be filled automatically.'
+}
 function existingSource(row: FeeRow): any {
   if (row.choice.startsWith('charge:')) return data.value?.charges.find((item: any) => item.id === Number(row.choice.slice(7)))
   const bookingId = row.choice.startsWith('booking:') ? Number(row.choice.slice(8)) : isCamp(row) ? row.bookingId : 0
@@ -117,25 +130,33 @@ function chooseAssignment() {
   chooseMonthlyAmount()
 }
 function chooseFee(row: FeeRow) {
-  row.bookingId = 0; row.gradingAttemptId = 0; row.amount = undefined
-  if (isCamp(row) && bookingOptions.value.length === 1) row.bookingId = bookingOptions.value[0]!.value
+  row.eventId = undefined; row.bookingId = 0; row.gradingAttemptId = 0; row.amount = undefined
+  if (isCamp(row) && bookingOptions.value.length === 1) { row.bookingId = bookingOptions.value[0]!.value; row.eventId = data.value.bookings.find((booking: any) => booking.id === row.bookingId)?.eventId }
   if (isGrading(row) && gradingOptions.value.length === 2) row.gradingAttemptId = gradingOptions.value[1]!.value
   const source = existingSource(row)
   row.label = source ? source.label || `${source.eventName} ? ${source.reference}` : plan(row)?.name || data.value?.categories.find((item: any) => `category:${item.value}` === row.choice)?.label || ''
   row.amount = source ? source.outstanding / 100 : plan(row) ? plan(row).amount / 100 : undefined
 }
 function chooseBooking(row: FeeRow) { const source = existingSource(row); row.label = source ? `${source.eventName} ? ${source.reference}` : 'Camp / event'; row.amount = source ? source.outstanding / 100 : undefined }
+async function chooseCamp(row: FeeRow) {
+  if (campBookingRowKey.value === row.key) campBookingRowKey.value = ''
+  row.bookingId = row.eventId ? campBooking(row.eventId)?.id || 0 : 0
+  row.amount = undefined
+  if (row.bookingId) { chooseBooking(row); return }
+  row.label = data.value?.events.find((event: any) => event.id === row.eventId)?.name || 'Camp / event'
+  if (row.eventId && !data.value?.bookings.some((booking: any) => booking.eventId === row.eventId && booking.status === 'waitlisted')) await prepareCampBooking(row)
+}
 async function prepareCampBooking(row: FeeRow) {
   campBookingRowKey.value = row.key
   await nextTick()
-  await campRegistration.value?.open()
+  await campRegistration.value?.open(row.eventId)
 }
 async function campBookingSaved(booking: any) {
   try {
     await refresh()
     const row = rows.value.find(row => row.key === campBookingRowKey.value)
     const option = bookingOptions.value.find((option: any) => option.value === booking.id)
-    if (row && option) { row.bookingId = booking.id; chooseBooking(row); error.value = ''; campBookingRowKey.value = '' }
+    if (row && option) { row.eventId = booking.eventId; row.bookingId = booking.id; chooseBooking(row); error.value = ''; campBookingRowKey.value = '' }
     else error.value = 'The booking is linked, but has no payable balance. Add any new camp charge under Manage fees and refunds first.'
   } catch (cause) { error.value = apiErrorMessage(cause) }
 }

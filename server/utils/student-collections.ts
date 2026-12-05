@@ -67,7 +67,7 @@ export async function studentCollectionData(actor: EventActor, studentId: number
     db.query.gradingExamAttempts.findMany({ where: eq(tables.gradingExamAttempts.studentId, studentId), with: { exam: true } }),
   ])
   const applicablePlans = (await Promise.all(plans.map(async plan => ((!plan.dojoId && !plan.scopeNodeId) || plan.dojoId === student.dojoId || (student.dojoId && plan.scopeNodeId && await isDojoWithinHierarchyNode(actor.organizationId, student.dojoId, plan.scopeNodeId))) ? plan : null))).filter(plan => plan !== null)
-  const eligibleEvents = allEvents.filter(event => ['open', 'closed', 'completed'].includes(event.status) && studentCanAttendEvent(actor, event, student.dojoId))
+  const eligibleEvents = allEvents.filter(event => !event.deletedAt && ['open', 'closed', 'completed'].includes(event.status) && studentCanAttendEvent(actor, event, student.dojoId))
   return {
     canManage: canManageStudentFees(actor, student.dojoId), student: { id: student.id, name: `${student.firstName} ${student.lastName}` }, currency: organization?.currency || 'INR',
     categories: feeCategoryOptions, plans: applicablePlans,
@@ -325,13 +325,14 @@ export async function saveStudentEventFee(actor: EventActor, studentId: number, 
 
 export async function linkStudentEventBooking(actor: EventActor, studentId: number, input: unknown) {
   requireManager(actor)
-  const body = parse(z.object({ reference: z.string().trim().min(3).max(80), reason: z.string().trim().min(3).max(500) }), input)
+  const body = parse(z.object({ reference: z.string().trim().min(3).max(80), eventId: z.number().int().positive().optional(), reason: z.string().trim().min(3).max(500) }), input)
   return db.transaction(async tx => {
     const student = await collectionStudent(actor, studentId, tx, true)
     let booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.reference, body.reference) })
     if (!booking) return fail('Booking not found', 404)
     const [event] = await tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, booking.eventId), eq(tables.campEvents.organizationId, actor.organizationId))).for('update')
     if (!event || event.deletedAt || !studentCanAttendEvent(actor, event, student.dojoId)) return fail('Booking not found', 404)
+    if (body.eventId && booking.eventId !== body.eventId) return fail('This booking belongs to a different camp or event. Enter the booking reference for the selected camp.')
     booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, booking.id) })
     if (!booking) return fail('Booking not found', 404)
     if (booking.studentId === studentId) return booking

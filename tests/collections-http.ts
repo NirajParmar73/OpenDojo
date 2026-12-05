@@ -71,6 +71,12 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     assert.equal(refunded.status, 200, await refunded.clone().text())
     const after = await (await request(`/api/students/${studentId}/collections`, {}, managerCookie)).json() as any
     assert.equal(after.charges.find((row: any) => row.id === charge.id)!.outstanding, 900)
+    const collectionList = await (await request('/api/fee-collections', {}, managerCookie)).json() as any[]
+    const listedReceipt = collectionList.find(row => row.id === receipt.id)
+    assert.equal(listedReceipt.refundedAmount, 200)
+    assert.equal(listedReceipt.refundableAmount, 300)
+    assert.ok(listedReceipt.dojoName)
+    assert.ok(listedReceipt.feeLabels.includes('Corrected protective gear'))
     const financeAfter = await (await request('/api/finance/overview', {}, managerCookie)).json() as any
     assert.equal(financeAfter.summary.grossCollections, financeBefore.summary.grossCollections + 500)
     assert.equal(financeAfter.summary.allTimeRevenue, financeBefore.summary.allTimeRevenue + 300)
@@ -104,9 +110,17 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     assert.equal(financeAfterCamp.summary.allTimeRevenue, financeAfter.summary.allTimeRevenue)
     await expectPdf(`/api/fee-collections/${campReceipt.id}/receipt`, managerCookie)
     await expectPdf(`/api/students/${studentId}/fee-report`, managerCookie)
+    await db.insert(tables.payments).values({ studentId, amount: 250, tuitionAmount: 0, feeItems: [{ type: 'miscellaneous', label: 'Legacy fee', amount: 250 }], receiptNumber: 'RCP-UNIFIED-LIST', paymentDate: new Date('2020-01-01T12:00:00Z'), method: 'cash' })
     for (const path of ['/receipts', '/events/new', `/students/${studentId}`, `/fees?id=${studentId}`]) { const page = await request(path, {}, managerCookie); assert.equal(page.status, 200, path); assert.doesNotMatch(await page.text(), /Internal Server Error/) }
     const receiptsPage = await request('/receipts', {}, ownerCookie)
-    assert.match(await receiptsPage.text(), new RegExp(receipt.receiptNumber))
+    const receiptsHtml = await receiptsPage.text()
+    assert.match(receiptsHtml, new RegExp(receipt.receiptNumber))
+    assert.match(receiptsHtml, /RCP-UNIFIED-LIST/)
+    assert.equal((receiptsHtml.match(/<table\b/g) || []).length, 1, 'Both receipt sources render in one table')
+    assert.ok(receiptsHtml.indexOf(receipt.receiptNumber) < receiptsHtml.indexOf('RCP-UNIFIED-LIST'), 'Newest received date is first')
+    const collectionChild = await db.query.payments.findFirst({ where: eq(tables.payments.collectionId, receipt.id) })
+    assert.ok(collectionChild)
+    assert.doesNotMatch(receiptsHtml, new RegExp(collectionChild.receiptNumber), 'Collection child payments stay hidden')
     const eventPage = await request('/events/new', {}, managerCookie)
     assert.match(await eventPage.text(), /Organizing territory/)
     const linkResponse = await request(`/api/events/${camp.id}/public-registration`, json('PATCH', { action: 'enable' }), managerCookie)
@@ -199,6 +213,9 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       assert.equal(browserCampResponse.status, 200, await browserCampResponse.clone().text())
       const browserCamp = await browserCampResponse.json() as any
       const [guestBooking] = await db.insert(tables.eventBookings).values({ eventId: browserCamp.id, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'pending', guestProfile: { dateOfBirth: '2010-01-01', membershipNumber: '', dojoName: 'Public club', state: 'Gujarat', country: 'India' }, attendees: [{ id: randomUUID(), type: 'student', name: 'Browser Player', dateOfBirth: '2010-01-01', relationship: '', phone: '', email: '', meal: '', medicalNotes: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '', checkedInAt: null }], prices: { ...eventBody.prices, student: 10000 }, consent: { name: 'Parent', phone: '9000000000', accepted: true } }).returning()
+      const unregisteredOptions = await (await request(`/api/students/${browserStudent!.id}/collections`, {}, stateCookie)).json() as any
+      assert.equal(unregisteredOptions.bookings.length, 0)
+      assert.ok(unregisteredOptions.events.some((event: any) => event.id === browserCamp.id), 'Camp catalog includes camps without a student booking')
       const beforeBrowser = { charges: (await db.select().from(tables.studentFeeCharges)).length, receipts: (await db.select().from(tables.feeCollections)).length }
       const browserReceipts = await checkReceiptBrowser(base, stateCookie, browserStudent!.id, async () => {
         assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges)

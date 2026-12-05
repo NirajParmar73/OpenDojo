@@ -233,7 +233,9 @@ try {
 
   const [guest] = await db.insert(tables.eventBookings).values({ eventId: stateEvent!.id, guestProfile: { dateOfBirth: '2010-01-01', membershipNumber: '', dojoName: 'Public club', state: 'Gujarat', country: 'India' }, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'pending', attendees: [{ id: randomUUID(), type: 'student', name: 'First Player', dateOfBirth: '2010-01-01', relationship: '', phone: '', email: '', meal: '', medicalNotes: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '', checkedInAt: null }], prices: baseEvent.prices, consent: { name: 'Parent', phone: '9000000000', accepted: true } }).returning()
   await events.addEventTransaction(actualState, stateEvent!.id, { requestKey: randomUUID(), kind: 'payment', bookingId: guest!.id, amount: 10000, method: 'cash', occurredOn: today, description: 'Original public payment' })
-  const linked = await service.linkStudentEventBooking(actualDojo, students[0]!.id, { reference: guest!.reference, reason: 'Parent confirmed booking reference' })
+  await assert.rejects(service.linkStudentEventBooking(actualDojo, students[0]!.id, { reference: guest!.reference, eventId: camp!.id, reason: 'Reference belongs to another selected camp' }), /different camp or event/)
+  assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guest!.id) }))!.studentId, null)
+  const linked = await service.linkStudentEventBooking(actualDojo, students[0]!.id, { reference: guest!.reference, eventId: stateEvent!.id, reason: 'Parent confirmed booking reference' })
   assert.equal(linked.studentId, students[0]!.id)
   assert.equal(linked.guestProfile, null)
   const linkedData = await service.studentCollectionData(actualDojo, students[0]!.id)
