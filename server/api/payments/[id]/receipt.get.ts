@@ -40,6 +40,8 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 403, statusMessage: 'Access denied' })
   }
 
+  if (payment.collectionId && session.user.role !== 'student') return sendRedirect(event, `/api/fee-collections/${payment.collectionId}/receipt`)
+
   const organization = await db.query.organizations.findFirst({ where: eq(tables.organizations.id, organizationId) })
   const doc = new PDFDocument({ margin: 50, size: 'A4' })
   const chunks: Buffer[] = []

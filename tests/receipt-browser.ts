@@ -37,6 +37,8 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     socket.addEventListener('message', event => {
       const result = JSON.parse(String(event.data))
       if (result.method === 'Runtime.exceptionThrown') browserErrors.push(result.params.exceptionDetails.exception?.description || result.params.exceptionDetails.text)
+      if (result.method === 'Network.loadingFailed') browserErrors.push(`${result.params.type}: ${result.params.errorText}${result.params.blockedReason ? ` (${result.params.blockedReason})` : ''}`)
+      if (result.method === 'Network.responseReceived' && result.params.response.status >= 400) browserErrors.push(`${result.params.response.status}: ${result.params.response.url}`)
       const pending = requests.get(result.id)
       if (!pending) return
       requests.delete(result.id)
@@ -45,7 +47,7 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     })
     const send = (method: string, params: Record<string, unknown> = {}): Promise<any> => new Promise((resolve, reject) => {
       const id = ++commandId
-      const timeout = setTimeout(() => { requests.delete(id); reject(new Error(`Chrome command timed out: ${method}`)) }, 10000)
+      const timeout = setTimeout(() => { requests.delete(id); reject(new Error(`Chrome command timed out: ${method}`)) }, process.env.COLLECTION_SERVER_DEV === '1' ? 30000 : 10000)
       requests.set(id, { resolve: value => { clearTimeout(timeout); resolve(value) }, reject: error => { clearTimeout(timeout); reject(error) } })
       socket!.send(JSON.stringify({ id, method, params }))
     })
@@ -122,6 +124,9 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
       await click(`Array.from((${original}).querySelectorAll('button')).find(button => button.textContent.includes('Edit / Add fees'))`)
       await until(() => evaluate(`!!(${form})`), 'receipt editor')
       assert.equal(await evaluate(`(${form}).querySelector('[role="checkbox"]').getAttribute('aria-checked')`), 'false', 'Editing does not repeat monthly fees')
+      assert.deepEqual(await evaluate(`Array.from((${form}).querySelectorAll('[data-existing-receipt] input[type=number]')).map(input => input.value)`), ['10', '7.5'], 'Original receipt amounts are prefilled')
+      await setValue(`(${form}).querySelector('[data-existing-receipt] input[type=number]')`, '11.00')
+      await setValue(`(${form}).querySelector('input[placeholder="Describe the correction or added fees"]')`, 'Correct tuition and include the confirmed camp')
       await click(addButton)
       await until(() => evaluate(`(${form}).querySelectorAll('h4').length === 1`), 'camp fee row')
       await click(`(${row}).querySelector('button[aria-haspopup="listbox"]')`)
@@ -132,18 +137,14 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
       const saveButton = `Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Save receipt')`
       assert.equal(await evaluate(`(${saveButton}).disabled`), true, 'A missing booking is caught before submitting')
       await click(`(${row}).querySelectorAll('button[aria-haspopup="listbox"]')[1]`)
-      const campOption = 'Array.from(document.querySelectorAll(\'[role=option]\')).find(option => option.textContent.includes(\'Browser booking link camp - Registration needed\'))'
+      const campOption = 'Array.from(document.querySelectorAll(\'[role=option]\')).find(option => option.textContent.includes(\'Browser booking link camp - Check participation\'))'
       await until(() => evaluate(`!!(${campOption})`), 'unregistered camp is listed in the camp dropdown')
       const campScreenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
       writeFileSync('.cache/camp-event-dropdown.png', Buffer.from(campScreenshot.data, 'base64'))
       await click(campOption)
-      const panel = 'Array.from(document.querySelectorAll(\'section\')).find(section => section.querySelector(\'h4\')?.textContent === \'Register or link a camp booking\')'
-      await until(() => evaluate(`!!(${panel})`), 'inline camp booking tools')
-      await until(() => evaluate(`(${panel}).textContent.includes('Register for this event')`), 'selected camp registration opens automatically')
-      assert.equal(await evaluate(`!!(${panel}).closest('form')`), false, 'Booking forms are outside the receipt form')
-      await setValue(`(${panel}).querySelector('input[placeholder="EV-..."]')`, campReference)
-      await click(`Array.from((${panel}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Link existing booking')`)
       await until(() => evaluate(`!!(${form}) && !(${saveButton}).disabled && (${row}).querySelector('input[type=number]').value === '100'`), 'linked booking automatically selected with its balance')
+      assert.equal(await evaluate('document.querySelectorAll(\'form.booking-form\').length'), 0, 'Confirmed public participation never opens another registration form')
+      assert.equal(await evaluate(`(${row}).textContent.includes('Using existing confirmed booking ${campReference}')`), true)
       await setValue(`(${row}).querySelector('input[type=number]')`, '5.00')
       await click(saveButton)
       await until(() => evaluate('document.body.textContent.includes(\'Receipt saved\')'), 'saving the camp receipt')
@@ -151,7 +152,13 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
       const campMatch = /\/api\/fee-collections\/(\d+)\/receipt/.exec(campHref || '')
       assert.ok(campMatch)
       campReceiptId = Number(campMatch[1])
-      console.log('PASS: state admin receipt editing, camp list without student bookings, selected-camp registration, public booking linkage, automatic balance selection and camp payment save')
+      assert.equal(campReceiptId, receiptId, 'Editing and adding camp fees updates the original receipt')
+      await until(() => evaluate(`Array.from((${form}).querySelectorAll('[data-existing-receipt] input[type=number]')).length === 3`), 'saved receipt reloads all original and added fees')
+      assert.deepEqual(await evaluate(`Array.from((${form}).querySelectorAll('[data-existing-receipt] input[type=number]')).map(input => input.value)`), ['11', '7.5', '5'])
+      await click('document.querySelector(\'[role=dialog]\').querySelector(\'button[aria-label="Close"]\')')
+      await until(() => evaluate('!document.querySelector(\'[role=dialog]\')'), 'closing saved receipt editor')
+      assert.equal(await evaluate(`document.querySelectorAll('a[href="/api/fee-collections/${receiptId}/receipt"]').length`), 1, 'The same receipt appears once after editing')
+      console.log('PASS: editing prefilled receipt amounts and adding a confirmed camp fee saves the same receipt without another registration or duplicate receipt')
     }
     console.log('PASS: browser monthly default, add/remove fee rows, unsaved draft isolation and one-click receipt save')
     await send('Browser.close').catch(() => {})

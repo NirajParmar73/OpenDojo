@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
+import { writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { eq } from 'drizzle-orm'
 import { defaultEventFormSettings } from '../shared/types/events'
@@ -28,7 +29,7 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
   let logs = ''
   server.stdout.on('data', value => { logs = (logs + String(value)).slice(-10000) })
   server.stderr.on('data', value => { logs = (logs + String(value)).slice(-10000) })
-  const request = (path: string, options: RequestInit = {}, cookie = '') => fetch(base + path, { ...options, headers: { ...(cookie ? { cookie } : {}), ...(options.body ? { 'content-type': 'application/json', origin: base } : {}), ...options.headers } })
+  const request = (path: string, options: RequestInit = {}, cookie = '') => fetch(base + path, { signal: AbortSignal.timeout(development ? 120000 : 30000), ...options, headers: { ...(cookie ? { cookie } : {}), ...(options.body ? { 'content-type': 'application/json', origin: base } : {}), ...options.headers } }).catch(error => { throw new Error(`HTTP ${options.method || 'GET'} ${path}: ${error.message}`, { cause: error }) })
   const json = (method: string, body: unknown) => ({ method, body: JSON.stringify(body) })
   const login = async (id: number) => { const user = await db.query.users.findFirst({ where: eq(tables.users.id, id) }); const response = await request('/api/auth/login', json('POST', { email: user!.email, password })); assert.equal(response.status, 200, await response.clone().text()); return response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ') }
   const expectPdf = async (path: string, cookie: string) => { const response = await request(path, {}, cookie); assert.equal(response.status, 200, response.ok ? '' : await response.text()); assert.match(response.headers.get('content-type') || '', /application\/pdf/); const bytes = Buffer.from(await response.arrayBuffer()); assert.ok(bytes.length > 500); assert.equal(bytes.subarray(0, 4).toString(), '%PDF') }
@@ -81,6 +82,23 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     assert.equal(financeAfter.summary.grossCollections, financeBefore.summary.grossCollections + 500)
     assert.equal(financeAfter.summary.allTimeRevenue, financeBefore.summary.allTimeRevenue + 300)
     assert.equal(financeAfter.additionalFeeRecords.find((row: any) => row.chargeId === charge.id)!.outstanding, 900)
+    const editResponse = await request(`/api/receipt-edits/collection/${receipt.id}`, {}, managerCookie)
+    assert.equal(editResponse.status, 200, await editResponse.clone().text())
+    const editable = await editResponse.json() as any
+    const amendment = { ...editable, requestKey: randomUUID(), reason: 'Correct bank reference on the original receipt', reference: 'UPDATED-REFERENCE', existingLines: editable.existingLines.map((line: any) => ({ key: line.key, amounts: line.parts.map((part: any) => part.amount) })), lines: [] }
+    const countBeforeEdit = (await db.select().from(tables.feeCollections)).length
+    const patched = await request(`/api/receipt-edits/collection/${receipt.id}`, json('PATCH', amendment), managerCookie)
+    assert.equal(patched.status, 200, await patched.clone().text())
+    const savedEdit = await patched.json() as any
+    assert.equal(savedEdit.id, receipt.id)
+    assert.equal(savedEdit.receiptNumber, receipt.receiptNumber)
+    assert.equal(savedEdit.reference, 'UPDATED-REFERENCE')
+    assert.equal((await db.select().from(tables.feeCollections)).length, countBeforeEdit)
+    assert.equal((await request(`/api/receipt-edits/collection/${receipt.id}`, json('PATCH', amendment), managerCookie)).status, 200)
+    assert.equal((await request(`/api/receipt-edits/collection/${receipt.id}`, json('PATCH', { ...amendment, requestKey: randomUUID() }), managerCookie)).status, 409)
+    assert.equal((await request(`/api/receipt-edits/collection/${receipt.id}`, {}, outsideCookie)).status, 404)
+    assert.equal((await request(`/api/receipt-edits/collection/${receipt.id}`, json('PATCH', amendment), outsideCookie)).status, 404)
+    await expectPdf(`/api/fee-collections/${receipt.id}/receipt`, managerCookie)
     const eventBody = { name: 'HTTP branch camp', scopeDojoId: student!.dojoId, startDate: '2099-12-26', endDate: '2099-12-28', registrationDeadline: '2099-12-01', status: 'open', terms: 'Participation terms', prices: { student: 5000, parent: 0, transportOut: 0, transportReturn: 0, accommodation: 0, taxBps: 0 }, formSettings: { ...defaultEventFormSettings, submitLabel: 'Send registration', requirePhoto: false, requirePhysicalCopy: false } }
     const createEvent = await request('/api/events', json('POST', eventBody), managerCookie)
     assert.equal(createEvent.status, 200, await createEvent.clone().text())
@@ -91,6 +109,9 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     const bookingResponse = await request(`/api/events/${camp.id}/bookings`, json('POST', { studentId, requestKey: randomUUID(), attendees: [{ type: 'student', name: `${student!.firstName} ${student!.lastName}` }], contactName: 'Parent', contactPhone: '9000000000', consent: { name: 'Parent', phone: '9000000000', accepted: true } }), managerCookie)
     assert.equal(bookingResponse.status, 200, await bookingResponse.clone().text())
     const booking = await bookingResponse.json() as any
+    const resolvedBooking = await request(`/api/students/${studentId}/event-bookings/resolve`, json('POST', { eventId: camp.id }), managerCookie)
+    assert.equal(resolvedBooking.status, 200, await resolvedBooking.clone().text())
+    assert.equal((await resolvedBooking.json() as any).bookingId, booking.id)
     const addedCampFee = await request(`/api/students/${studentId}/event-bookings/${booking.id}/fees`, json('POST', { type: 'equipment', label: 'Camp equipment', amount: 500, version: booking.version, sourceCollectionId: receipt.id, reason: 'Add camp equipment' }), managerCookie)
     assert.equal(addedCampFee.status, 200, await addedCampFee.clone().text())
     const campPayment = await request(`/api/students/${studentId}/collections`, json('POST', { requestKey: randomUUID(), receivedOn: today, method: 'bank_transfer', lines: [{ bookingId: booking.id, amount: 2500 }] }), managerCookie)
@@ -212,7 +233,7 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       const browserCampResponse = await request('/api/events', json('POST', { ...eventBody, name: 'Browser booking link camp', prices: { ...eventBody.prices, student: 10000 } }), stateCookie)
       assert.equal(browserCampResponse.status, 200, await browserCampResponse.clone().text())
       const browserCamp = await browserCampResponse.json() as any
-      const [guestBooking] = await db.insert(tables.eventBookings).values({ eventId: browserCamp.id, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'pending', guestProfile: { dateOfBirth: '2010-01-01', membershipNumber: '', dojoName: 'Public club', state: 'Gujarat', country: 'India' }, attendees: [{ id: randomUUID(), type: 'student', name: 'Browser Player', dateOfBirth: '2010-01-01', relationship: '', phone: '', email: '', meal: '', medicalNotes: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '', checkedInAt: null }], prices: { ...eventBody.prices, student: 10000 }, consent: { name: 'Parent', phone: '9000000000', accepted: true } }).returning()
+      const [guestBooking] = await db.insert(tables.eventBookings).values({ eventId: browserCamp.id, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'confirmed', contactName: 'Parent', contactPhone: '9000000000', guestProfile: { dateOfBirth: '2010-01-01', membershipNumber: '', dojoName: 'Public club', state: 'Gujarat', country: 'India' }, attendees: [{ id: randomUUID(), type: 'student', name: 'Browser Player', dateOfBirth: '2010-01-01', relationship: '', phone: '', email: '', meal: '', medicalNotes: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '', checkedInAt: null }], prices: { ...eventBody.prices, student: 10000 }, consent: { name: 'Parent', phone: '9000000000', accepted: true } }).returning()
       const unregisteredOptions = await (await request(`/api/students/${browserStudent!.id}/collections`, {}, stateCookie)).json() as any
       assert.equal(unregisteredOptions.bookings.length, 0)
       assert.ok(unregisteredOptions.events.some((event: any) => event.id === browserCamp.id), 'Camp catalog includes camps without a student booking')
@@ -222,20 +243,27 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
         assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts)
       }, guestBooking!.reference, 'Browser camp fee')
       const browserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.receiptId) })
-      assert.equal(browserReceipt!.amount, 1750)
-      assert.equal(browserReceipt!.allocations.length, 2)
+      assert.equal(browserReceipt!.amount, 2350)
+      assert.equal(browserReceipt!.allocations.length, 3)
+      assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts + 1, 'Edit saves keep the original receipt count')
       assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges + 1)
       await expectPdf(`/api/fee-collections/${browserReceipts.receiptId}/receipt`, stateCookie)
       assert.ok(browserReceipts.campReceiptId)
       const campBrowserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.campReceiptId) })
-      assert.equal(campBrowserReceipt!.amount, 500)
-      assert.equal(campBrowserReceipt!.allocations.length, 1)
-      assert.equal(campBrowserReceipt!.allocations[0]!.bookingId, guestBooking!.id)
+      assert.equal(campBrowserReceipt!.id, browserReceipt!.id)
+      assert.equal(campBrowserReceipt!.receiptNumber, browserReceipt!.receiptNumber)
+      assert.equal(campBrowserReceipt!.amount, 2350)
+      assert.equal(campBrowserReceipt!.allocations.length, 3)
+      assert.equal(campBrowserReceipt!.allocations.find(line => line.bookingId)?.bookingId, guestBooking!.id)
       assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.studentId, browserStudent!.id)
+      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.status, 'confirmed')
       const campBrowserDetail = await (await request(`/api/events/${browserCamp.id}`, {}, stateCookie)).json() as any
       assert.equal(campBrowserDetail.finances.collected, 500)
       assert.equal(campBrowserDetail.bookings[0].balance.outstanding, 9500)
       await expectPdf(`/api/fee-collections/${browserReceipts.campReceiptId}/receipt`, stateCookie)
     }
+  } catch (error) {
+    writeFileSync('.cache/receipt-http-server-failure.log', logs)
+    throw error
   } finally { server.kill(); await new Promise<void>(resolve => { if (server.exitCode !== null) resolve(); else server.once('exit', () => resolve()) }) }
 }

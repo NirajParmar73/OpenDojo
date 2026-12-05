@@ -40,7 +40,9 @@ export default defineEventHandler(async event => {
     const charge = data.charges.find(row => row.id === allocation.chargeId)
     if (charge) line(`Current ${charge.label}: charge ${money(charge.amount)} | paid ${money(charge.paid)} | due ${money(charge.outstanding)} | revision ${charge.version}`)
   }
-  const additions = data.charges.filter(charge => charge.sourceCollectionId === receipt.id || charge.sourceCollectionIds.includes(receipt.id))
+  const paymentIds = current.allocations.flatMap(item => item.paymentId ? [item.paymentId] : [])
+  const includedCharges = new Set(current.allocations.flatMap(item => item.chargeId ? [item.chargeId] : []))
+  const additions = data.charges.filter(charge => !includedCharges.has(charge.id) && (charge.sourceCollectionId === receipt.id || charge.sourceCollectionIds.includes(receipt.id) || (charge.sourcePaymentId && paymentIds.includes(charge.sourcePaymentId)) || charge.sourcePaymentIds.some(id => paymentIds.includes(id))))
   if (additions.length) {
     doc.moveDown().font('Helvetica-Bold').fontSize(14).text('Fees added after this receipt').moveDown()
     for (const charge of additions) line(`${charge.label}: charge ${money(charge.amount)} | paid ${money(charge.paid)} | due ${money(charge.outstanding)} | revision ${charge.version}`)

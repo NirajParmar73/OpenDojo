@@ -12,7 +12,7 @@
       </div>
     </section>
 
-    <UModal v-model:open="receiptEditorOpen" title="Add fees or manage receipt" description="Add optional fees and save a receipt. Expand Manage fees and refunds for corrections or refunds."><template #body><StudentFeeCollection v-if="receiptEditor" :key="`${receiptEditor.studentId}-${receiptEditor.paymentId}-${receiptEditor.collectionId}`" :student-id="receiptEditor.studentId" :source-payment-id="receiptEditor.paymentId" :source-collection-id="receiptEditor.collectionId" :show-management="receiptEditor.showManagement" @saved="refresh(); refreshCollections()" /></template></UModal>
+    <UModal v-model:open="receiptEditorOpen" title="Edit receipt" description="Update this receipt or add fees while keeping its receipt number. Expand Manage fees and refunds for charge corrections or refunds."><template #body><StudentFeeCollection v-if="receiptEditor" :key="`${receiptEditor.studentId}-${receiptEditor.paymentId}-${receiptEditor.collectionId}`" :student-id="receiptEditor.studentId" :source-payment-id="receiptEditor.paymentId" :source-collection-id="receiptEditor.collectionId" :show-management="receiptEditor.showManagement" @saved="refresh(); refreshCollections()" /></template></UModal>
     <UCard>
       <div v-if="pending || collectionsPending" class="space-y-3"><USkeleton v-for="item in 6" :key="item" class="h-14" /></div>
       <UAlert v-else-if="error || collectionsError" color="error" title="Could not load recent receipts" description="Please try again." />

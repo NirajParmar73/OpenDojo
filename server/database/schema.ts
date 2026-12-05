@@ -727,8 +727,8 @@ export const payments = pgTable('payments', (t) => ({
   updatedAt: t.timestamp({ withTimezone: true }).$defaultFn(() => new Date()).$onUpdate(() => new Date()).notNull(),
 }))
 
-// Refunds are immutable reversal records. The original payment remains intact
-// so receipts, audit history, and gross collection totals are never rewritten.
+// Refunds are immutable reversal records. Audited receipt corrections retain
+// the payment identity so existing refund links and history remain available.
 export const paymentRefunds = pgTable('payment_refunds', (t) => ({
   id: t.serial('id').primaryKey(),
   paymentId: t.integer('payment_id').references(() => payments.id, { onDelete: 'cascade' }).notNull(),

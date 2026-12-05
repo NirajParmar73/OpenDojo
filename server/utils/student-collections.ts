@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, tables } from './database'
 import { addEventTransactionInTx, automaticStatus, canManageStudentFees, studentCanAttendEvent, type EventActor } from './events'
@@ -9,6 +9,7 @@ import { feeCategories, feeCategoryOptions, type CollectionAllocation } from '..
 import { calculateFeeBalance } from './fees'
 import { buildFeePeriodLedger } from './fee-ledger'
 import { netPaymentAmount } from './refunds'
+import { bookingMatchesStudent } from './event-student-matching'
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const money = z.number().int().min(0).max(100_000_000)
@@ -148,9 +149,18 @@ export async function collectStudentFees(actor: EventActor, studentId: number, i
   requireManager(actor)
   const body = parse(collectionSchema, input)
   if (body.receivedOn > today()) return fail('A received payment cannot have a future date')
-  return db.transaction(async tx => {
+  if (body.sourcePaymentId || body.sourceCollectionId) return fail('Use Edit receipt to add fees to an existing receipt')
+  return db.transaction(tx => collectStudentFeesInTx(tx, actor, studentId, body))
+}
+
+// Used by receipt amendments so new fee records share the original receipt and transaction.
+export async function collectStudentFeesInTx(tx: Tx, actor: EventActor, studentId: number, input: unknown, target?: typeof tables.feeCollections.$inferSelect) {
+    const body = parse(collectionSchema, input)
+    requireManager(actor)
+    if (body.receivedOn > today()) return fail('A received payment cannot have a future date')
+    if (target && (target.organizationId !== actor.organizationId || target.studentId !== studentId)) return fail('Receipt not found', 404)
     const student = await collectionStudent(actor, studentId, tx, true)
-    const prior = await tx.query.feeCollections.findFirst({ where: and(eq(tables.feeCollections.organizationId, actor.organizationId), eq(tables.feeCollections.requestKey, body.requestKey)) })
+    const prior = !target && await tx.query.feeCollections.findFirst({ where: and(eq(tables.feeCollections.organizationId, actor.organizationId), eq(tables.feeCollections.requestKey, body.requestKey)) })
     if (prior) { if (prior.studentId !== studentId) return fail('This request belongs to another student', 409); return prior }
     if (body.sourcePaymentId && body.sourceCollectionId) return fail('Select one original receipt')
     if (body.sourcePaymentId && !await tx.query.payments.findFirst({ where: and(eq(tables.payments.id, body.sourcePaymentId), eq(tables.payments.studentId, studentId)) })) return fail('Original receipt not found', 404)
@@ -167,10 +177,10 @@ export async function collectStudentFees(actor: EventActor, studentId: number, i
       lines.push({ ...line, newCharge: undefined, chargeId: charge.id })
     }
     const records = await studentRecords(studentId, tx)
-    const total = body.lines.reduce((sum, line) => sum + line.amount, 0)
+    const total = (target?.amount || 0) + body.lines.reduce((sum, line) => sum + line.amount, 0)
     if (total > 100_000_000) return fail('Collection total is too large')
-    const [collection] = await tx.insert(tables.feeCollections).values({ organizationId: actor.organizationId, studentId, receiptNumber: `COL-${randomUUID().slice(0, 12).toUpperCase()}`, requestKey: body.requestKey, receivedOn: body.receivedOn, method: body.method, reference: body.reference, notes: body.notes, amount: total, createdBy: actor.userId }).returning()
-    const allocations: CollectionAllocation[] = []
+    const collection = target || (await tx.insert(tables.feeCollections).values({ organizationId: actor.organizationId, studentId, receiptNumber: `COL-${randomUUID().slice(0, 12).toUpperCase()}`, requestKey: body.requestKey, receivedOn: body.receivedOn, method: body.method, reference: body.reference, notes: body.notes, amount: total, createdBy: actor.userId }).returning())[0]!
+    const allocations: CollectionAllocation[] = [...(target?.allocations || [])]
     const seen = new Set<string>()
     // Consistent event lock order also serializes simultaneous booking payments.
     const orderedLines = [...lines].sort((a, b) => {
@@ -223,10 +233,9 @@ export async function collectStudentFees(actor: EventActor, studentId: number, i
       const [payment] = await tx.insert(tables.payments).values({ studentId, assignmentId, programEnrollmentId, collectionId: collection!.id, amount: line.amount, tuitionAmount, feeItems: charge ? [{ type: charge.type, label: charge.label, amount: line.amount, chargeId: charge.id }] : [], paymentDate: new Date(`${body.receivedOn}T12:00:00Z`), billingPeriod: line.billingPeriod || null, method: body.method, referenceNumber: body.reference, receiptNumber: `RCP-${randomUUID().slice(0, 12).toUpperCase()}`, notes: `Part of ${collection!.receiptNumber}` }).returning()
       allocations.push({ label, amount: line.amount, chargeId: charge?.id, paymentId: payment!.id })
     }
-    const [saved] = await tx.update(tables.feeCollections).set({ allocations }).where(eq(tables.feeCollections.id, collection!.id)).returning()
+    const [saved] = await tx.update(tables.feeCollections).set({ allocations, amount: total }).where(eq(tables.feeCollections.id, collection!.id)).returning()
     await financeAudit(tx, actor, student, 'fees.collected', 'fee_collection', saved!.id, `${saved!.receiptNumber}: ${total}`)
     return saved!
-  })
 }
 
 export async function refundCollection(actor: EventActor, collectionId: number, input: unknown) {
@@ -248,8 +257,11 @@ export async function refundCollection(actor: EventActor, collectionId: number, 
       if (!payment) return fail('Payment not found', 404)
       const refunds = await tx.select().from(tables.paymentRefunds).where(and(eq(tables.paymentRefunds.paymentId, payment.id), eq(tables.paymentRefunds.status, 'completed')))
       if (refunds.some(row => row.referenceNumber === `COLREF:${body.requestKey}`)) return { success: true }
-      if (body.amount > payment.amount - refunds.reduce((sum, row) => sum + row.amount, 0)) return fail('Refund exceeds the remaining original payment', 409)
-      await tx.insert(tables.paymentRefunds).values({ paymentId: payment.id, amount: body.amount, tuitionAmount: payment.tuitionAmount ? body.amount : 0, refundNumber: `REF-${randomUUID().slice(0, 12).toUpperCase()}`, refundedAt: new Date(`${body.refundedOn}T12:00:00Z`), method: body.method, referenceNumber: `COLREF:${body.requestKey}`, reason: body.reason, status: 'completed', createdBy: actor.userId })
+      const remaining = payment.amount - refunds.reduce((sum, row) => sum + row.amount, 0)
+      if (body.amount > remaining) return fail('Refund exceeds the remaining original payment', 409)
+      const tuitionRemaining = Math.max(0, Math.min(remaining, (payment.tuitionAmount ?? payment.amount) - refunds.reduce((sum, row) => sum + row.tuitionAmount, 0)))
+      const tuitionAmount = Math.min(tuitionRemaining, Math.round(body.amount * tuitionRemaining / remaining))
+      await tx.insert(tables.paymentRefunds).values({ paymentId: payment.id, amount: body.amount, tuitionAmount, refundNumber: `REF-${randomUUID().slice(0, 12).toUpperCase()}`, refundedAt: new Date(`${body.refundedOn}T12:00:00Z`), method: body.method, referenceNumber: `COLREF:${body.requestKey}`, reason: body.reason, status: 'completed', createdBy: actor.userId })
       if (allocation.gradingAttemptId) {
         const [attempt] = await tx.select().from(tables.gradingExamAttempts).where(and(eq(tables.gradingExamAttempts.id, allocation.gradingAttemptId), eq(tables.gradingExamAttempts.studentId, student.id))).for('update')
         if (attempt) {
@@ -326,27 +338,55 @@ export async function saveStudentEventFee(actor: EventActor, studentId: number, 
 export async function linkStudentEventBooking(actor: EventActor, studentId: number, input: unknown) {
   requireManager(actor)
   const body = parse(z.object({ reference: z.string().trim().min(3).max(80), eventId: z.number().int().positive().optional(), reason: z.string().trim().min(3).max(500) }), input)
+  return db.transaction(tx => linkStudentEventBookingInTx(tx, actor, studentId, body))
+}
+
+async function linkStudentEventBookingInTx(tx: Tx, actor: EventActor, studentId: number, body: { reference: string, eventId?: number, reason: string }) {
+  const student = await collectionStudent(actor, studentId, tx, true)
+  let booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.reference, body.reference) })
+  if (!booking) return fail('Booking not found', 404)
+  const [event] = await tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, booking.eventId), eq(tables.campEvents.organizationId, actor.organizationId))).for('update')
+  if (!event || event.deletedAt || !studentCanAttendEvent(actor, event, student.dojoId)) return fail('Booking not found', 404)
+  if (body.eventId && booking.eventId !== body.eventId) return fail('This booking belongs to a different camp or event. Enter the booking reference for the selected camp.')
+  booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, booking.id) })
+  if (!booking) return fail('Booking not found', 404)
+  if (booking.studentId === studentId) return booking
+  if (booking.studentId || !booking.guestProfile) return fail('This booking is already linked to another student', 409)
+  const students = booking.attendees.filter(person => person.type === 'student')
+  if (students.length !== 1) return fail('A group booking must be managed through the event workspace; link only a single-student family booking')
+  if (!bookingMatchesStudent(booking, student)) return fail('The registered student name, birth date and any supplied membership number must match this profile')
+  const duplicate = await tx.query.eventBookings.findFirst({ where: and(eq(tables.eventBookings.eventId, event.id), eq(tables.eventBookings.studentId, studentId), ne(tables.eventBookings.status, 'cancelled')) })
+  if (duplicate) return fail('This student already has a booking in this event', 409)
+  const context = booking.guestProfile
+  const [saved] = await tx.update(tables.eventBookings).set({ studentId, dojoId: student.dojoId, guestProfile: null, attendees: booking.attendees.map(person => person.type === 'student' ? { ...person, studentId } : person), notes: `${booking.notes}\nOriginal registration: ${context.dojoName}; ${context.city || ''}; ${context.state}; ${context.country}; ${context.instructorName || ''}`.trim(), version: booking.version + 1, updatedAt: new Date() }).where(eq(tables.eventBookings.id, booking.id)).returning()
+  await financeAudit(tx, actor, student, 'event.booking_linked', 'event_booking', booking.id, `${booking.reference}; ${body.reason}`)
+  await tx.insert(tables.eventActivity).values({ eventId: event.id, bookingId: booking.id, actor: actor.label, action: 'booking.linked_to_student', details: `${booking.reference}: ${body.reason}` })
+  return saved!
+}
+
+export async function resolveStudentEventBooking(actor: EventActor, studentId: number, input: unknown) {
+  requireManager(actor)
+  const body = parse(z.object({ eventId: z.number().int().positive() }), input)
   return db.transaction(async tx => {
     const student = await collectionStudent(actor, studentId, tx, true)
-    let booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.reference, body.reference) })
-    if (!booking) return fail('Booking not found', 404)
-    const [event] = await tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, booking.eventId), eq(tables.campEvents.organizationId, actor.organizationId))).for('update')
-    if (!event || event.deletedAt || !studentCanAttendEvent(actor, event, student.dojoId)) return fail('Booking not found', 404)
-    if (body.eventId && booking.eventId !== body.eventId) return fail('This booking belongs to a different camp or event. Enter the booking reference for the selected camp.')
-    booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, booking.id) })
-    if (!booking) return fail('Booking not found', 404)
-    if (booking.studentId === studentId) return booking
-    if (booking.studentId || !booking.guestProfile) return fail('This booking is already linked to another student', 409)
-    const students = booking.attendees.filter(person => person.type === 'student')
-    const normalize = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
-    if (students.length !== 1) return fail('A group booking must be managed through the event workspace; link only a single-student family booking')
-    if (normalize(students[0]!.name) !== normalize(`${student.firstName} ${student.lastName}`) || (students[0]!.dateOfBirth || booking.guestProfile.dateOfBirth) !== student.dateOfBirth?.toISOString().slice(0, 10)) return fail('The registered student name and birth date must match this profile')
-    const duplicate = await tx.query.eventBookings.findFirst({ where: and(eq(tables.eventBookings.eventId, event.id), eq(tables.eventBookings.studentId, studentId), ne(tables.eventBookings.status, 'cancelled')) })
-    if (duplicate) return fail('This student already has a booking in this event', 409)
-    const context = booking.guestProfile
-    const [saved] = await tx.update(tables.eventBookings).set({ studentId, dojoId: student.dojoId, guestProfile: null, attendees: booking.attendees.map(person => person.type === 'student' ? { ...person, studentId } : person), notes: `${booking.notes}\nOriginal registration: ${context.dojoName}; ${context.city || ''}; ${context.state}; ${context.country}; ${context.instructorName || ''}`.trim(), version: booking.version + 1, updatedAt: new Date() }).where(eq(tables.eventBookings.id, booking.id)).returning()
-    await financeAudit(tx, actor, student, 'event.booking_linked', 'event_booking', booking.id, `${booking.reference}; ${body.reason}`)
-    await tx.insert(tables.eventActivity).values({ eventId: event.id, bookingId: booking.id, actor: actor.label, action: 'booking.linked_to_student', details: `${booking.reference}: ${body.reason}` })
-    return saved!
+    const [event] = await tx.select().from(tables.campEvents).where(and(eq(tables.campEvents.id, body.eventId), eq(tables.campEvents.organizationId, actor.organizationId))).for('update')
+    if (!event || event.deletedAt || !['open', 'closed', 'completed'].includes(event.status) || !studentCanAttendEvent(actor, event, student.dojoId)) return fail('Camp or event not found', 404)
+    const linked = await tx.query.eventBookings.findFirst({ where: and(eq(tables.eventBookings.eventId, event.id), eq(tables.eventBookings.studentId, studentId), ne(tables.eventBookings.status, 'cancelled')) })
+    if (linked) return { status: 'linked' as const, bookingId: linked.id, reference: linked.reference }
+    if (!student.dateOfBirth) return { status: 'identity_required' as const }
+    const publicBookings = await tx.select().from(tables.eventBookings).where(and(eq(tables.eventBookings.eventId, event.id), isNull(tables.eventBookings.studentId), ne(tables.eventBookings.status, 'cancelled')))
+    const matches = publicBookings.filter(booking => bookingMatchesStudent(booking, student))
+    if (!matches.length) return { status: 'not_registered' as const }
+    const references = matches.map(booking => ({ reference: booking.reference, status: booking.status }))
+    if (matches.every(booking => booking.attendees.filter(person => person.type === 'student').length > 1)) return { status: 'group' as const, references }
+    if (matches.length !== 1) return { status: 'ambiguous' as const, references }
+    const booking = matches[0]!
+    if (booking.status === 'waitlisted') return { status: 'waitlisted' as const, references }
+    const birthDay = new Date(`${student.dateOfBirth!.toISOString().slice(0, 10)}T00:00:00Z`)
+    const nextDay = new Date(birthDay.getTime() + 86400000)
+    const profiles = await tx.query.students.findMany({ where: and(eq(tables.students.organizationId, actor.organizationId), gte(tables.students.dateOfBirth, birthDay), lt(tables.students.dateOfBirth, nextDay)), columns: { id: true, firstName: true, lastName: true, dateOfBirth: true, membershipNumber: true } })
+    if (profiles.filter(profile => bookingMatchesStudent(booking, profile)).length !== 1) return { status: 'ambiguous' as const, references }
+    const saved = await linkStudentEventBookingInTx(tx, actor, studentId, { reference: booking.reference, eventId: event.id, reason: 'Administrator reused the existing public participation when selecting camp fees' })
+    return { status: 'linked' as const, bookingId: saved.id, reference: saved.reference }
   })
 }
