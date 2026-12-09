@@ -3,15 +3,26 @@ type PublicBooking = { attendees: Array<{ type: string, name: string, dateOfBirt
 
 const normalize = (value: string) => value.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
 
-export function bookingMatchesStudent(booking: PublicBooking, student: StudentIdentity) {
-  if (!student.dateOfBirth) return false
+function attendeeIdentityIssues(person: PublicBooking['attendees'][number], guestProfile: PublicBooking['guestProfile'], student: StudentIdentity) {
+  const issues: string[] = []
+  const dateOfBirth = person.dateOfBirth || guestProfile?.dateOfBirth
+  const membership = person.membershipNumber || guestProfile?.membershipNumber
+  if (person.studentId && person.studentId !== student.id) issues.push('the attendee is linked to another student')
+  if (normalize(person.name) !== normalize(`${student.firstName} ${student.lastName}`)) issues.push('the student name differs')
+  if (!student.dateOfBirth) issues.push('the student profile is missing a birth date')
+  if (!dateOfBirth) issues.push('the camp booking is missing a birth date')
+  else if (student.dateOfBirth && dateOfBirth !== student.dateOfBirth.toISOString().slice(0, 10)) issues.push('the birth dates differ')
+  if (membership && student.membershipNumber && normalize(membership) !== normalize(student.membershipNumber)) issues.push('the membership numbers differ')
+  return issues
+}
+
+export function bookingStudentIdentityIssues(booking: PublicBooking, student: StudentIdentity) {
   const people = booking.attendees.filter(person => person.type === 'student')
-  return people.some(person => {
-    if (person.studentId && person.studentId !== student.id) return false
-    const dateOfBirth = person.dateOfBirth || (people.length === 1 ? booking.guestProfile?.dateOfBirth : '')
-    const membership = person.membershipNumber || (people.length === 1 ? booking.guestProfile?.membershipNumber : '')
-    return normalize(person.name) === normalize(`${student.firstName} ${student.lastName}`)
-      && dateOfBirth === student.dateOfBirth!.toISOString().slice(0, 10)
-      && (!membership || !student.membershipNumber || normalize(membership) === normalize(student.membershipNumber))
-  })
+  if (people.length !== 1) return ['the booking must contain exactly one student']
+  return attendeeIdentityIssues(people[0]!, booking.guestProfile, student)
+}
+
+export function bookingMatchesStudent(booking: PublicBooking, student: StudentIdentity) {
+  const people = booking.attendees.filter(person => person.type === 'student')
+  return people.some(person => attendeeIdentityIssues(person, people.length === 1 ? booking.guestProfile : null, student).length === 0)
 }

@@ -24,7 +24,11 @@ export async function runReceiptEditingChecks(actor: EventActor, instructor: Eve
   const event = original.allocations.find(line => line.ledgerId)!
   body.existingLines.find(line => line.key === `payment:${uniform.paymentId}`)!.amounts = [6000]
   body.existingLines.find(line => line.key === `ledger:${event.ledgerId}`)!.amounts = [1500]
+  // An existing receipt already identifies its booking. Profile corrections
+  // must not send an amount amendment back through public booking matching.
+  await db.update(tables.students).set({ firstName: 'Corrected', dateOfBirth: null, membershipNumber: 'UPDATED' }).where(eq(tables.students.id, studentId))
   const corrected = await amendReceipt(actor, 'collection', original.id, body)
+  await db.update(tables.students).set({ firstName: student!.firstName, dateOfBirth: student!.dateOfBirth, membershipNumber: student!.membershipNumber }).where(eq(tables.students.id, studentId))
   assert.equal(corrected.id, original.id)
   assert.equal(corrected.receiptNumber, original.receiptNumber)
   assert.equal(corrected.amount, 8500)

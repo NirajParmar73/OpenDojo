@@ -1,15 +1,16 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { and, asc, desc, eq, gte, inArray, isNull, lt, ne } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, tables } from './database'
-import { addEventTransactionInTx, automaticStatus, canManageStudentFees, studentCanAttendEvent, type EventActor } from './events'
+import { addEventTransactionInTx, automaticStatus, canManageEvent, canManageStudentFees, studentCanAttendEvent, type EventActor } from './events'
 import { isDojoWithinHierarchyNode } from './permissions'
 import { bookingBalance } from '../../shared/utils/event-finance'
 import { feeCategories, feeCategoryOptions, type CollectionAllocation } from '../../shared/types/finance'
 import { calculateFeeBalance } from './fees'
 import { buildFeePeriodLedger } from './fee-ledger'
 import { netPaymentAmount } from './refunds'
-import { bookingMatchesStudent } from './event-student-matching'
+import { bookingMatchesStudent, bookingStudentIdentityIssues } from './event-student-matching'
+import type { EventBookingIdentityReview } from '../../shared/types/events'
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const money = z.number().int().min(0).max(100_000_000)
@@ -335,13 +336,15 @@ export async function saveStudentEventFee(actor: EventActor, studentId: number, 
   })
 }
 
+const bookingLinkSchema = z.object({ reference: z.string().trim().min(3).max(80), eventId: z.number().int().positive().optional(), reason: z.string().trim().min(3).max(500), identityReviewToken: z.string().regex(/^[a-f0-9]{64}$/).optional() })
+
 export async function linkStudentEventBooking(actor: EventActor, studentId: number, input: unknown) {
   requireManager(actor)
-  const body = parse(z.object({ reference: z.string().trim().min(3).max(80), eventId: z.number().int().positive().optional(), reason: z.string().trim().min(3).max(500) }), input)
+  const body = parse(bookingLinkSchema, input)
   return db.transaction(tx => linkStudentEventBookingInTx(tx, actor, studentId, body))
 }
 
-async function linkStudentEventBookingInTx(tx: Tx, actor: EventActor, studentId: number, body: { reference: string, eventId?: number, reason: string }) {
+async function linkStudentEventBookingInTx(tx: Tx, actor: EventActor, studentId: number, body: z.output<typeof bookingLinkSchema>) {
   const student = await collectionStudent(actor, studentId, tx, true)
   let booking = await tx.query.eventBookings.findFirst({ where: eq(tables.eventBookings.reference, body.reference) })
   if (!booking) return fail('Booking not found', 404)
@@ -354,13 +357,24 @@ async function linkStudentEventBookingInTx(tx: Tx, actor: EventActor, studentId:
   if (booking.studentId || !booking.guestProfile) return fail('This booking is already linked to another student', 409)
   const students = booking.attendees.filter(person => person.type === 'student')
   if (students.length !== 1) return fail('A group booking must be managed through the event workspace; link only a single-student family booking')
-  if (!bookingMatchesStudent(booking, student)) return fail('The registered student name, birth date and any supplied membership number must match this profile')
+  if (students[0]!.studentId && students[0]!.studentId !== studentId) return fail('This attendee is already linked to another student', 409)
+  const identityIssues = bookingStudentIdentityIssues(booking, student)
+  if (identityIssues.length) {
+    if (!canManageEvent(actor, event)) return fail(`Cannot link this camp booking: ${identityIssues.join('; ')}. Only an event administrator can review and confirm these differences. Ask them to review this registration.`, 403)
+    const person = students[0]!
+    const profile = { name: `${student.firstName} ${student.lastName}`, dateOfBirth: student.dateOfBirth?.toISOString().slice(0, 10) || '', membershipNumber: student.membershipNumber || '' }
+    const registration = { name: person.name, dateOfBirth: person.dateOfBirth || booking.guestProfile.dateOfBirth || '', membershipNumber: person.membershipNumber || booking.guestProfile.membershipNumber || '' }
+    const token = createHash('sha256').update(JSON.stringify({ studentId, bookingId: booking.id, version: booking.version, profile, registration })).digest('hex')
+    const identityReview: EventBookingIdentityReview = { token, canConfirm: canManageEvent(actor, event), issues: identityIssues, profile, registration }
+    if (body.identityReviewToken !== token) throw createError({ statusCode: 409, statusMessage: `Cannot link this camp booking: ${identityIssues.join('; ')}. Review the student details before linking.`, data: { identityReview } })
+  }
   const duplicate = await tx.query.eventBookings.findFirst({ where: and(eq(tables.eventBookings.eventId, event.id), eq(tables.eventBookings.studentId, studentId), ne(tables.eventBookings.status, 'cancelled')) })
   if (duplicate) return fail('This student already has a booking in this event', 409)
   const context = booking.guestProfile
   const [saved] = await tx.update(tables.eventBookings).set({ studentId, dojoId: student.dojoId, guestProfile: null, attendees: booking.attendees.map(person => person.type === 'student' ? { ...person, studentId } : person), notes: `${booking.notes}\nOriginal registration: ${context.dojoName}; ${context.city || ''}; ${context.state}; ${context.country}; ${context.instructorName || ''}`.trim(), version: booking.version + 1, updatedAt: new Date() }).where(eq(tables.eventBookings.id, booking.id)).returning()
-  await financeAudit(tx, actor, student, 'event.booking_linked', 'event_booking', booking.id, `${booking.reference}; ${body.reason}`)
-  await tx.insert(tables.eventActivity).values({ eventId: event.id, bookingId: booking.id, actor: actor.label, action: 'booking.linked_to_student', details: `${booking.reference}: ${body.reason}` })
+  const details = `${booking.reference}; ${body.reason}${identityIssues.length ? `; Administrator confirmed identity differences: ${identityIssues.join('; ')}` : ''}`
+  await financeAudit(tx, actor, student, 'event.booking_linked', 'event_booking', booking.id, details)
+  await tx.insert(tables.eventActivity).values({ eventId: event.id, bookingId: booking.id, actor: actor.label, action: 'booking.linked_to_student', details })
   return saved!
 }
 

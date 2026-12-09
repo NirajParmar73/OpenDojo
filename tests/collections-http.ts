@@ -234,6 +234,10 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       assert.equal(browserCampResponse.status, 200, await browserCampResponse.clone().text())
       const browserCamp = await browserCampResponse.json() as any
       const [guestBooking] = await db.insert(tables.eventBookings).values({ eventId: browserCamp.id, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'confirmed', contactName: 'Parent', contactPhone: '9000000000', guestProfile: { dateOfBirth: '2010-01-01', membershipNumber: '', dojoName: 'Public club', state: 'Gujarat', country: 'India' }, attendees: [{ id: randomUUID(), type: 'student', name: 'Browser Player', dateOfBirth: '2010-01-01', relationship: '', phone: '', email: '', meal: '', medicalNotes: '', transportOut: false, transportReturn: false, accommodation: false, room: '', busOut: '', busReturn: '', checkedInAt: null }], prices: { ...eventBody.prices, student: 10000 }, consent: { name: 'Parent', phone: '9000000000', accepted: true } }).returning()
+      const reviewCampResponse = await request('/api/events', json('POST', { ...eventBody, name: 'Browser identity review camp' }), stateCookie)
+      assert.equal(reviewCampResponse.status, 200, await reviewCampResponse.clone().text())
+      const reviewCamp = await reviewCampResponse.json() as any
+      const [reviewBooking] = await db.insert(tables.eventBookings).values({ eventId: reviewCamp.id, reference: `EV-${randomUUID().slice(0, 8)}`, requestKey: randomUUID(), status: 'confirmed', contactName: 'Parent', contactPhone: '9000000000', guestProfile: { ...guestBooking!.guestProfile!, dateOfBirth: '2011-01-01' }, attendees: guestBooking!.attendees.map(person => ({ ...person, id: randomUUID(), dateOfBirth: '2011-01-01' })), prices: { ...eventBody.prices, student: 0 }, consent: guestBooking!.consent }).returning()
       const unregisteredOptions = await (await request(`/api/students/${browserStudent!.id}/collections`, {}, stateCookie)).json() as any
       assert.equal(unregisteredOptions.bookings.length, 0)
       assert.ok(unregisteredOptions.events.some((event: any) => event.id === browserCamp.id), 'Camp catalog includes camps without a student booking')
@@ -241,7 +245,8 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       const browserReceipts = await checkReceiptBrowser(base, stateCookie, browserStudent!.id, async () => {
         assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges)
         assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts)
-      }, guestBooking!.reference, 'Browser camp fee')
+      }, guestBooking!.reference, 'Browser camp fee', reviewBooking!.reference)
+      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, reviewBooking!.id) }))!.studentId, browserStudent!.id)
       const browserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.receiptId) })
       assert.equal(browserReceipt!.amount, 2350)
       assert.equal(browserReceipt!.allocations.length, 3)

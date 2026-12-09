@@ -235,6 +235,16 @@ try {
   await events.addEventTransaction(actualState, stateEvent!.id, { requestKey: randomUUID(), kind: 'payment', bookingId: guest!.id, amount: 10000, method: 'cash', occurredOn: today, description: 'Original public payment' })
   await assert.rejects(service.linkStudentEventBooking(actualDojo, students[0]!.id, { reference: guest!.reference, eventId: camp!.id, reason: 'Reference belongs to another selected camp' }), /different camp or event/)
   assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guest!.id) }))!.studentId, null)
+  await db.update(tables.eventBookings).set({ attendees: guest!.attendees.map(person => ({ ...person, dateOfBirth: '2011-01-01' })) }).where(eq(tables.eventBookings.id, guest!.id))
+  await assert.rejects(service.linkStudentEventBooking(actualDojo, students[0]!.id, { reference: guest!.reference, eventId: stateEvent!.id, reason: 'Check the mismatched registration' }), (error: any) => {
+    assert.match(error.message, /birth dates differ/)
+    assert.equal(error.statusCode, 403)
+    assert.equal(error.data, undefined, 'Registration identity details are only disclosed to event administrators')
+    return true
+  })
+  await assert.rejects(service.linkStudentEventBooking(actualDojo, students[0]!.id, { reference: guest!.reference, identityReviewToken: '0'.repeat(64), reason: 'Attempt to confirm outside event management scope' }), /Only an event administrator/)
+  assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guest!.id) }))!.studentId, null, 'A mismatch must not link or alter the existing booking')
+  await db.update(tables.eventBookings).set({ attendees: guest!.attendees }).where(eq(tables.eventBookings.id, guest!.id))
   await db.update(tables.eventBookings).set({ status: 'confirmed' }).where(eq(tables.eventBookings.id, guest!.id))
   const bookingCountBeforeResolve = (await db.select().from(tables.eventBookings)).length
   const resolved = await service.resolveStudentEventBooking(actualDojo, students[0]!.id, { eventId: stateEvent!.id })
@@ -309,6 +319,36 @@ try {
   assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, single.id) }))!.status, 'confirmed')
   await events.addEventTransaction(actualState, resolutionCamp!.id, { requestKey: randomUUID(), kind: 'payment', bookingId: single.id, amount: 50000, method: 'cash', occurredOn: today, description: 'Existing fully paid participation' })
   assert.equal((await service.studentCollectionData(actualDojo, identities[0]!.id)).bookings.find(booking => booking.id === single.id)!.outstanding, 0)
+  const reviewBooking = await publicBookingFor(5)
+  await events.addEventTransaction(actualState, resolutionCamp!.id, { requestKey: randomUUID(), kind: 'payment', bookingId: reviewBooking.id, amount: 10000, method: 'cash', occurredOn: today, description: 'Payment before identity review' })
+  const reviewBody = { reference: reviewBooking.reference, eventId: resolutionCamp!.id, reason: 'Verified original registration with the parent' }
+  const reviewToken = async (input: typeof reviewBody & { identityReviewToken?: string }) => {
+    let token = ''
+    await assert.rejects(service.linkStudentEventBooking(actualState, identities[5]!.id, input), (error: any) => {
+      assert.equal(error.statusCode, 409)
+      assert.equal(error.data.identityReview.canConfirm, true)
+      assert.deepEqual(error.data.identityReview.issues, ['the student profile is missing a birth date'])
+      assert.equal(error.data.identityReview.profile.dateOfBirth, '')
+      assert.equal(error.data.identityReview.registration.dateOfBirth, '2015-02-03')
+      token = error.data.identityReview.token
+      return true
+    })
+    return token
+  }
+  const beforeReview = await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, reviewBooking.id) })
+  const token = await reviewToken(reviewBody)
+  assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, reviewBooking.id) }))!.studentId, null)
+  await db.update(tables.students).set({ membershipNumber: 'REVIEW-UPDATED' }).where(eq(tables.students.id, identities[5]!.id))
+  const currentToken = await reviewToken({ ...reviewBody, identityReviewToken: token })
+  assert.notEqual(currentToken, token, 'Changed profile details require a fresh review')
+  const confirmedLink = await service.linkStudentEventBooking(actualState, identities[5]!.id, { ...reviewBody, identityReviewToken: currentToken })
+  assert.equal(confirmedLink.id, reviewBooking.id)
+  assert.equal(confirmedLink.studentId, identities[5]!.id)
+  assert.equal(confirmedLink.status, beforeReview!.status)
+  assert.equal((await service.studentCollectionData(actualDojo, identities[5]!.id)).bookings.find(booking => booking.id === reviewBooking.id)!.paid, 10000)
+  const reviewActivity = await db.query.eventActivity.findMany({ where: eq(tables.eventActivity.bookingId, reviewBooking.id) })
+  assert.ok(reviewActivity.some(row => row.action === 'booking.linked_to_student' && row.details.includes(reviewBody.reason) && row.details.includes('Administrator confirmed identity differences')))
+  console.log('PASS: identity differences require explicit event administrator review, stale reviews are rejected and confirmed links preserve the original booking and payments')
   console.log('PASS: confirmed public participation reused without duplicate bookings, preserved payments/status, hierarchy denials, group handling, ambiguous identities and fully paid registrations')
   const { runReceiptEditingChecks } = await import('./receipt-editing-checks')
   await runReceiptEditingChecks(actualDojo, actualInstructor, { ...actualDojo, dojoIds: [dojos[1]!.id] }, dojos[0]!.id, plan!.id)

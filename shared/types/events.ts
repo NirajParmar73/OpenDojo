@@ -1,6 +1,13 @@
 export type EventStatus = 'draft' | 'open' | 'closed' | 'completed' | 'cancelled'
 export type BookingStatus = 'provisional' | 'pending' | 'confirmed' | 'waitlisted' | 'cancelled'
 export type EventAdditionalFee = { id: string, type: string, label: string, amount: number, version: number, sourcePaymentIds?: number[], sourceCollectionIds?: number[] }
+export interface EventBookingIdentityReview {
+  token: string
+  canConfirm: boolean
+  issues: string[]
+  profile: { name: string, dateOfBirth: string, membershipNumber: string }
+  registration: { name: string, dateOfBirth: string, membershipNumber: string }
+}
 export interface EventPrices {
   student: number
   parent: number

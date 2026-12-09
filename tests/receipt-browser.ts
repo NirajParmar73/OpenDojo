@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 
 // Uses an isolated Chrome profile and the disposable integration-test server.
-export async function checkReceiptBrowser(base: string, cookie: string, studentId: number, checkDraft: () => Promise<void>, campReference?: string, campFeeLabel = 'Camp / event') {
+export async function checkReceiptBrowser(base: string, cookie: string, studentId: number, checkDraft: () => Promise<void>, campReference?: string, campFeeLabel = 'Camp / event', reviewReference?: string) {
   const executable = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
   assert.ok(existsSync(executable), 'Chrome is required for the requested browser check')
   const profile = mkdtempSync(join(tmpdir(), 'opendojo-receipt-browser-'))
@@ -98,6 +98,26 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     await setValue(`(${row}).querySelector('input[type=number]')`, '7.50')
     await setValue(`(${form}).querySelector('section input[type=number]')`, '10.00')
     await checkDraft()
+    if (reviewReference) {
+      const management = 'Array.from(document.querySelectorAll(\'details\')).find(details => details.querySelector(\'summary\')?.textContent === \'Manage fees and refunds\')'
+      await evaluate(`(${management}).open = true`)
+      await setValue(`(${management}).querySelector('input[placeholder="EV-..."]')`, reviewReference)
+      const linkButton = `Array.from((${management}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Link existing booking' || button.textContent.trim() === 'Confirm and link booking')`
+      await click(linkButton)
+      const review = 'document.querySelector(\'[data-booking-identity-review]\')'
+      await until(() => evaluate(`!!(${review})`), 'mismatched registration review')
+      assert.equal(await evaluate(`(${review}).textContent.includes('2011-01-01')`), true, 'Registration birth date is visible for review')
+      assert.equal(await evaluate(`(${review}).textContent.includes('2010-01-01')`), true, 'Student profile birth date is visible for comparison')
+      assert.equal(await evaluate(`(${linkButton}).disabled`), true, 'Confirmation requires identity verification and a reason')
+      await click(`(${review}).querySelector('[role=checkbox]')`)
+      await setValue(`(${review}).querySelector('input:not([type=checkbox]):not([type=hidden])')`, 'Verified registration with the parent; original birth date was mistyped')
+      await until(() => evaluate(`!(${linkButton}).disabled`), 'explicit booking confirmation')
+      await click(linkButton)
+      await until(() => evaluate(`!(${review}) && (${management}).querySelector('input[placeholder="EV-..."]')?.value === ''`), 'linking the reviewed booking')
+      assert.equal(await evaluate(`Number((${form}).querySelector('section input[type=number]').value)`), 10, 'Reviewing a booking preserves the receipt draft')
+      await evaluate(`(${management}).open = false`)
+      console.log('PASS: mismatched booking details are compared, explicit confirmation is required, and the receipt draft is preserved')
+    }
     const screenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
     writeFileSync('.cache/simple-receipt-preview.png', Buffer.from(screenshot.data, 'base64'))
     await click(`Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Save receipt')`)
