@@ -36,6 +36,7 @@
 const props = withDefaults(defineProps<{ bulkActions?: boolean }>(), { bulkActions: false })
 const readyOnly = ref(false)
 const toast = useToast()
+defineExpose({ refresh: () => refresh() })
 const { data, pending, refresh } = await useFetch<any>('/api/grading-exams/eligibility')
 const { data: organization } = await useFetch<{ currency?: string }>('/api/organization/settings', { immediate: props.bulkActions })
 const { currencyCode, toMinor } = useMoney(() => organization.value?.currency)

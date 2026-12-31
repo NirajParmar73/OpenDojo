@@ -1,6 +1,9 @@
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
 import { db, tables } from './database'
 import { financeManagerRoles, isDojoWithinHierarchyNode } from './permissions'
+import { isValidGradingTarget } from '../../shared/utils/grading-target'
+
+type SyllabusDatabase = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 export type SyllabusScope = { scopeType: 'organization' | 'node' | 'dojo', scopeId: number | null, label?: string }
 
@@ -41,13 +44,24 @@ export async function canAssessStudentSyllabus(userId: number, organizationId: n
   return false
 }
 
-export async function getNextBeltRank(studentId: number, organizationId: number) {
-  const student = await db.query.students.findFirst({
+export async function getNextBeltRank(studentId: number, organizationId: number, database: SyllabusDatabase = db, targetBeltRankId?: number) {
+  const student = await database.query.students.findFirst({
     where: and(eq(tables.students.id, studentId), eq(tables.students.organizationId, organizationId)),
     with: { currentBeltRank: true },
   })
   if (!student) return { student: null, nextRank: null }
-  const systems = await db.query.beltSystems.findMany({ where: eq(tables.beltSystems.organizationId, organizationId), with: { ranks: true } })
+  const systems = await database.query.beltSystems.findMany({ where: eq(tables.beltSystems.organizationId, organizationId), with: { ranks: true } })
+  // The registered target drives the student's grading syllabus until promotion
+  // is awarded or participation is withdrawn. Merely selecting a target never
+  // changes the student's awarded/current belt.
+  const attempts = targetBeltRankId ? [] : await database.query.gradingExamAttempts.findMany({
+    where: and(eq(tables.gradingExamAttempts.studentId, studentId), isNull(tables.gradingExamAttempts.gradingId), inArray(tables.gradingExamAttempts.attendanceStatus, ['registered', 'confirmed', 'appeared'])),
+    with: { exam: true }, orderBy: [desc(tables.gradingExamAttempts.id)],
+  })
+  const selectedId = targetBeltRankId || attempts.find(attempt => attempt.exam.organizationId === organizationId && ['draft', 'open', 'completed'].includes(attempt.exam.status))?.targetBeltRankId
+  const selected = systems.flatMap(system => system.ranks.map(rank => ({ ...rank, system }))).find(rank => rank.id === selectedId)
+  if (selected && isValidGradingTarget(student, selected)) return { student, nextRank: selected }
+  if (targetBeltRankId) throw createError({ statusCode: 400, statusMessage: 'Choose a higher target belt from this student\'s organization belt system' })
   const system = student.currentBeltRank
     ? systems.find(item => item.id === student.currentBeltRank?.systemId)
     : systems.find(item => item.programId === student.programId) || systems[0]
@@ -56,13 +70,13 @@ export async function getNextBeltRank(studentId: number, organizationId: number)
   return { student, nextRank: currentIndex >= 0 ? ranks[currentIndex + 1] || null : ranks[0] || null }
 }
 
-async function syllabusScopeScore(syllabus: typeof tables.syllabi.$inferSelect, organizationId: number, dojoId: number | null) {
+async function syllabusScopeScore(syllabus: typeof tables.syllabi.$inferSelect, organizationId: number, dojoId: number | null, database: SyllabusDatabase) {
   if (syllabus.scopeType === 'organization') return 1
   if (!dojoId || !syllabus.scopeId) return -1
   if (syllabus.scopeType === 'dojo') return syllabus.scopeId === dojoId ? 1000 : -1
   if (!await isDojoWithinHierarchyNode(organizationId, dojoId, syllabus.scopeId)) return -1
-  const nodes = await db.query.hierarchyNodes.findMany({ where: eq(tables.hierarchyNodes.organizationId, organizationId) })
-  const dojo = await db.query.dojos.findFirst({ where: eq(tables.dojos.id, dojoId) })
+  const nodes = await database.query.hierarchyNodes.findMany({ where: eq(tables.hierarchyNodes.organizationId, organizationId) })
+  const dojo = await database.query.dojos.findFirst({ where: eq(tables.dojos.id, dojoId) })
   const byId = new Map(nodes.map(node => [node.id, node]))
   let nodeId: number | null = dojo?.nodeId || null
   let distance = 0
@@ -74,13 +88,13 @@ async function syllabusScopeScore(syllabus: typeof tables.syllabi.$inferSelect, 
   return -1
 }
 
-export async function resolvePublishedSyllabusVersion(organizationId: number, targetBeltRankId: number, dojoId: number | null) {
-  const candidates = await db.query.syllabi.findMany({
+export async function resolvePublishedSyllabusVersion(organizationId: number, targetBeltRankId: number, dojoId: number | null, database: SyllabusDatabase = db) {
+  const candidates = await database.query.syllabi.findMany({
     where: and(eq(tables.syllabi.organizationId, organizationId), eq(tables.syllabi.targetBeltRankId, targetBeltRankId)),
   })
-  const scored = await Promise.all(candidates.map(async syllabus => ({ syllabus, score: await syllabusScopeScore(syllabus, organizationId, dojoId) })))
+  const scored = await Promise.all(candidates.map(async syllabus => ({ syllabus, score: await syllabusScopeScore(syllabus, organizationId, dojoId, database) })))
   for (const candidate of scored.filter(item => item.score >= 0).sort((a, b) => b.score - a.score)) {
-    const version = await db.query.syllabusVersions.findFirst({
+    const version = await database.query.syllabusVersions.findFirst({
       where: and(eq(tables.syllabusVersions.syllabusId, candidate.syllabus.id), eq(tables.syllabusVersions.status, 'published')),
       orderBy: [desc(tables.syllabusVersions.version)],
     })
@@ -89,19 +103,19 @@ export async function resolvePublishedSyllabusVersion(organizationId: number, ta
   return null
 }
 
-export async function getVersionSections(versionId: number) {
+export async function getVersionSections(versionId: number, database: SyllabusDatabase = db) {
   const versions: Array<typeof tables.syllabusVersions.$inferSelect> = []
   const seen = new Set<number>()
   let currentId: number | null = versionId
   while (currentId && !seen.has(currentId)) {
     seen.add(currentId)
-    const version: typeof tables.syllabusVersions.$inferSelect | undefined = await db.query.syllabusVersions.findFirst({ where: eq(tables.syllabusVersions.id, currentId) })
+    const version: typeof tables.syllabusVersions.$inferSelect | undefined = await database.query.syllabusVersions.findFirst({ where: eq(tables.syllabusVersions.id, currentId) })
     if (!version) break
     versions.unshift(version)
     currentId = version.parentVersionId
   }
   if (!versions.length) return []
-  const sections = await db.query.syllabusSections.findMany({
+  const sections = await database.query.syllabusSections.findMany({
     where: inArray(tables.syllabusSections.versionId, versions.map(version => version.id)),
     with: { items: true },
   })
@@ -164,33 +178,33 @@ function syllabusItemMigrationKeys(sections: VersionSections) {
   return keys
 }
 
-export async function getStudentSyllabusProgress(studentId: number, organizationId: number) {
-  const { student, nextRank } = await getNextBeltRank(studentId, organizationId)
+export async function getStudentSyllabusProgress(studentId: number, organizationId: number, database: SyllabusDatabase = db, targetBeltRankId?: number) {
+  const { student, nextRank } = await getNextBeltRank(studentId, organizationId, database, targetBeltRankId)
   if (!student) return null
   if (!nextRank) return { student, targetRank: null, version: null, assignment: null, sections: [], ready: false, completed: 0, total: 0, reason: 'Highest configured rank reached' }
 
-  let assignment = await db.query.studentSyllabusAssignments.findFirst({
+  let assignment = await database.query.studentSyllabusAssignments.findFirst({
     where: and(eq(tables.studentSyllabusAssignments.studentId, studentId), eq(tables.studentSyllabusAssignments.targetBeltRankId, nextRank.id)),
   })
-  const latestVersion = await resolvePublishedSyllabusVersion(organizationId, nextRank.id, student.dojoId)
+  const latestVersion = await resolvePublishedSyllabusVersion(organizationId, nextRank.id, student.dojoId, database)
   let assessments = assignment
-    ? await db.query.studentSyllabusAssessments.findMany({ where: eq(tables.studentSyllabusAssessments.assignmentId, assignment.id) })
+    ? await database.query.studentSyllabusAssessments.findMany({ where: eq(tables.studentSyllabusAssessments.assignmentId, assignment.id) })
     : []
   let version = assignment
-    ? await db.query.syllabusVersions.findFirst({ where: eq(tables.syllabusVersions.id, assignment.versionId) })
+    ? await database.query.syllabusVersions.findFirst({ where: eq(tables.syllabusVersions.id, assignment.versionId) })
     : latestVersion
 
   // A student with no recorded assessment has no progress to preserve, so a
   // newly published syllabus can safely replace the stale assignment.
   if (assignment && latestVersion && assignment.versionId !== latestVersion.id && assessments.length === 0) {
-    await db.update(tables.studentSyllabusAssignments).set({ versionId: latestVersion.id, status: 'in_progress', completedAt: null }).where(eq(tables.studentSyllabusAssignments.id, assignment.id))
+    await database.update(tables.studentSyllabusAssignments).set({ versionId: latestVersion.id, status: 'in_progress', completedAt: null }).where(eq(tables.studentSyllabusAssignments.id, assignment.id))
     assignment = { ...assignment, versionId: latestVersion.id, status: 'in_progress', completedAt: null }
     version = latestVersion
     assessments = []
   }
   if (!version) return { student, targetRank: nextRank, version: null, assignment: null, sections: [], ready: false, completed: 0, total: 0, reason: 'No published syllabus for the next rank' }
 
-  const sections = await getVersionSections(version.id)
+  const sections = await getVersionSections(version.id, database)
   const items = sections.flatMap(section => section.items)
   const assessmentByItem = new Map(assessments.map(item => [item.itemId, item]))
   const enrichedSections = mergeSyllabusSections(sections, version.id).map(section => ({
@@ -201,8 +215,8 @@ export async function getStudentSyllabusProgress(studentId: number, organization
   const completed = required.filter(item => assessmentByItem.get(item.id)?.status === 'ready').length
   const ready = required.length > 0 && completed === required.length
   if (assignment && assignment.status !== (ready ? 'eligible' : 'in_progress')) {
-    await db.update(tables.studentSyllabusAssignments).set({ status: ready ? 'eligible' : 'in_progress' }).where(eq(tables.studentSyllabusAssignments.id, assignment.id))
-    assignment = { ...assignment, status: ready ? 'eligible' : 'in_progress' }
+    await database.update(tables.studentSyllabusAssignments).set({ status: ready ? 'eligible' : 'in_progress', ...(!ready ? { completedAt: null } : {}) }).where(eq(tables.studentSyllabusAssignments.id, assignment.id))
+    assignment = { ...assignment, status: ready ? 'eligible' : 'in_progress', completedAt: ready ? assignment.completedAt : null }
   }
   const migration = assignment && latestVersion && assignment.versionId !== latestVersion.id
     ? { available: true, assessmentCount: assessments.length, fromVersion: version.version, toVersion: latestVersion.version }

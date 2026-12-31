@@ -9,3 +9,10 @@ export function eventRegistrationClosureReason(event: { status: string, registra
   if (event.registrationDeadline < eventRegistrationDate(now)) return `This event registration form is unavailable because registration closed on ${event.registrationDeadline} (India time). Please contact the organizer.`
   return null
 }
+
+export function eventStudentEnrollmentClosureReason(event: { status: string, registrationDeadline: string, deletedAt?: unknown }, administrator: boolean, now = new Date()) {
+  if (event.deletedAt) return 'This event has been deleted. New students cannot be enrolled.'
+  if (!administrator) return eventRegistrationClosureReason(event, now)
+  if (['open', 'closed'].includes(event.status)) return null
+  return `Students cannot be added while this event is ${event.status}. Set the event status to Open or Closed in Settings to enroll students.`
+}

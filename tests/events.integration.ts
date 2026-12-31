@@ -193,6 +193,31 @@ try {
   assert.equal((await service.getEventDetail(staff, separateCamp.id)).finances!.collected, 100000)
   console.log('PASS: admins add organization students inside a separate event with idempotency, permissions and an independent ledger')
 
+  const lateCamp = (await service.saveEvent(staff, { ...body, name: 'Late admin enrollment', registrationMode: 'public', capacity: 2, bedCapacity: 0 }))!
+  const lateLink = await service.setPublicEventRegistration(staff, lateCamp.id, { action: 'enable' })
+  await db.update(tables.campEvents).set({ registrationDeadline: '2000-01-01' }).where(eq(tables.campEvents.id, lateCamp.id))
+  const branchAdmin = { ...staff, dojoIds: [dojo!.id], managedDojoIds: [dojo!.id] }
+  assert.equal((await service.getEventDetail(branchAdmin, lateCamp.id)).studentEnrollmentUnavailableReason, null)
+  const lateBooking = (await service.createEventBooking(branchAdmin, lateCamp.id, { ...ownStudentInput, requestKey: randomUUID() }))!
+  assert.equal(lateBooking.studentId, students[3]!.id)
+  await assert.rejects(publicService.publicRegistrationForm(publicHttp, lateLink.token!), /registration closed on 2000-01-01/)
+  await assert.rejects(publicService.submitPublicEventRegistration(publicHttp, lateLink.token!, { ...genericInput, requestKey: randomUUID() }), /registration closed on 2000-01-01/)
+  await db.update(tables.campEvents).set({ status: 'closed' }).where(eq(tables.campEvents.id, lateCamp.id))
+  assert.equal((await service.getEventDetail(branchAdmin, lateCamp.id)).studentEnrollmentUnavailableReason, null)
+  const [lateStudent] = await db.insert(tables.students).values({ organizationId: org!.id, dojoId: dojo!.id, firstName: 'Late', lastName: 'Student', dateOfBirth: new Date('2012-05-06') }).returning()
+  await assert.rejects(service.createEventBooking(deniedBranch, lateCamp.id, { ...ownStudentInput, studentId: lateStudent!.id, requestKey: randomUUID() }), /outside your access/)
+  await assert.rejects(service.createEventBooking({ ...branchAdmin, manager: false }, lateCamp.id, { ...ownStudentInput, studentId: lateStudent!.id, requestKey: randomUUID() }), /administrator/)
+  await assert.rejects(service.createEventBooking(branchAdmin, lateCamp.id, { ...ownStudentInput, studentId: lateStudent!.id, requestKey: randomUUID(), consent: { name: '', phone: '', accepted: false } }), /consent/)
+  const closedBooking = (await service.createEventBooking(branchAdmin, lateCamp.id, { ...ownStudentInput, studentId: lateStudent!.id, requestKey: randomUUID() }))!
+  assert.equal(closedBooking.studentId, lateStudent!.id)
+  await assert.rejects(publicService.publicRegistrationForm(publicHttp, lateLink.token!), /event is closed/)
+  for (const status of ['draft', 'completed', 'cancelled']) {
+    await db.update(tables.campEvents).set({ status }).where(eq(tables.campEvents.id, lateCamp.id))
+    assert.match((await service.getEventDetail(branchAdmin, lateCamp.id)).studentEnrollmentUnavailableReason!, new RegExp(`event is ${status}`))
+    await assert.rejects(service.createEventBooking(branchAdmin, lateCamp.id, { ...ownStudentInput, requestKey: randomUUID() }), new RegExp(`event is ${status}`))
+  }
+  console.log('PASS: scoped administrators enroll after the public deadline and in closed events; public links, consent, scope and inactive-event guards remain enforced')
+
   const generalGroup = { ...genericInput, requestKey: randomUUID(), attendees: [{ type: 'student', name: 'General Group Student', meal: 'Vegetarian' }, ...Array.from({ length: 10 }, (_, index) => ({ type: 'parent', name: `General Guest ${index + 1}`, relationship: 'Guest', meal: 'Vegetarian' }))] }
   const generalGroupSubmission = await publicService.submitPublicEventRegistration(publicHttp, genericLink.token!, generalGroup)
   assert.equal(generalGroupSubmission.quote, genericEvent!.prices.student + 10 * genericEvent!.prices.parent)

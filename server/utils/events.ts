@@ -8,7 +8,7 @@ import type { EventAnswer, EventAttendee, EventGuestProfile, EventPrices, EventR
 import { bookingSchema, bookingUpdateSchema, costSchema, costUpdateSchema, eventRequestCorrectionSchema, eventSchema, ledgerSchema, validateEventAnswers } from './event-validation'
 import { formPrices, formSnapshot } from './event-registration-forms'
 import { tournamentAge } from '../../shared/utils/tournament-participation'
-import { eventRegistrationDate } from '../../shared/utils/event-registration'
+import { eventRegistrationDate, eventStudentEnrollmentClosureReason } from '../../shared/utils/event-registration'
 import { z } from 'zod'
 
 type Camp = typeof tables.campEvents.$inferSelect
@@ -149,8 +149,12 @@ export async function getEventDetail(actor: Actor, id: number) {
   const deletionReason = manager ? eventDeletionReason(event, !!(bookings.length || costs.length || ledger.length || requests.length), bookings.some(booking => booking.status !== 'cancelled')) : null
   const invitation = manager ? await db.query.eventInvitations.findFirst({ where: eq(tables.eventInvitations.eventId, id), columns: { filename: true, uploadedAt: true } }) : null
   const active = bookings.filter(booking => reservingStatuses.includes(booking.status as 'pending'))
+  const studentEnrollmentUnavailableReason = event.registrationMode === 'public' && (actor.portal || !actor.manager)
+    ? 'An organization or location administrator must enroll existing students. Ask an administrator who manages this student.'
+    : eventStudentEnrollmentClosureReason(event, !actor.portal && actor.manager)
   return {
     event: manager ? event : { ...publicEvent(event), registrationForms: event.registrationForms.filter(form => form.enabled).map(formSnapshot) }, canManage: manager, canRegisterStudents: !actor.portal && actor.manager && visible(actor, event), canDelete: manager && !deletionReason, deletionReason, portal: actor.portal,
+    studentEnrollmentUnavailableReason,
     registrationPackages: event.registrationForms.filter(form => form.enabled).map(formSnapshot),
     occupancy: eventOccupancy(bookings),
     bookings: allowed.map(booking => ({ ...booking, balance: bookingBalance(booking, ledger), paymentStatus: bookingPaymentStatus(booking, ledger), missing: bookingMissingDetails(booking) })),
@@ -266,7 +270,9 @@ async function createEventBookingInTx(tx: Tx, actor: Actor, id: number, body: Bo
     const { bookings, ledger } = await records(id, tx)
     const prior = bookings.find(booking => booking.requestKey === body.requestKey)
     if (prior) { if (!ownsBooking(actor, prior)) return fail('Booking not found', 404); return prior }
-    if (!visible(actor, event) || (review ? !['open', 'closed'].includes(event.status) : event.status !== 'open' || today() > event.registrationDeadline)) return fail('Registration is closed')
+    if (!visible(actor, event)) return fail('Event not found', 404)
+    const enrollmentUnavailableReason = eventStudentEnrollmentClosureReason(event, review || (!actor.portal && actor.manager))
+    if (enrollmentUnavailableReason) return fail(enrollmentUnavailableReason)
     const student = await tx.query.students.findFirst({ where: and(eq(tables.students.id, body.studentId), eq(tables.students.organizationId, actor.organizationId)), with: { currentBeltRank: true } })
     if (!student || student.status !== 'active' || (!actor.portal && actor.dojoIds !== null && (!student.dojoId || !actor.dojoIds.includes(student.dojoId))) || !studentCanAttendEvent(actor, event, student.dojoId)) return fail('Student is not eligible or outside your access', 403)
     if (event.registrationMode === 'public' && !canManageStudentFees(actor, student.dojoId)) return fail('Student is outside your financial management scope', 403)

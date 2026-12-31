@@ -2,6 +2,8 @@
 
 For OpenDojo development, use the [isolated local demo](docs/local-demo.md) to test dummy students, events and payments separately from production. Run `pnpm demo:setup`, then `pnpm demo:dev`.
 
+See [administrator-selected grading targets](docs/grading.md) for selecting a student's target belt and completing its syllabus, and [event accounts and reports](docs/events.md) for event finance and profit-to-cash reconciliation.
+
 [![Nuxt UI](https://img.shields.io/badge/Made%20with-Nuxt%20UI-00DC82?logo=nuxt&labelColor=020420)](https://ui.nuxt.com)
 
 Use this template to get started with [Nuxt UI](https://ui.nuxt.com) quickly.

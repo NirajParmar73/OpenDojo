@@ -142,7 +142,7 @@ try {
   const reportText = [...report.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\nendstream/g)].flatMap(match => {
     try { return [...inflateSync(Buffer.from(match[1]!, 'latin1')).toString('latin1').matchAll(/<([a-f\d]+)>/gi)].map(value => Buffer.from(value[1]!, 'hex').toString('latin1')) } catch { return [] }
   }).join('').replaceAll(/\s+/g, '')
-  for (const expected of ['Complete event financial report', combined.receiptNumber, outside[19]!.reference, 'Outside student 19-1', 'APP-NOT-YET-APPROVED', 'CATERING-INVOICE', 'Cancelled supplier', 'Local sponsorship', 'Sponsorship correction', 'INR 5915.00', 'INR 5815.00', 'INR 530.00', 'INR 6420.00']) {
+  for (const expected of ['Complete event financial report', 'Why profit and cash differ', 'Equals recorded cash surplus', combined.receiptNumber, outside[19]!.reference, 'Outside student 19-1', 'APP-NOT-YET-APPROVED', 'CATERING-INVOICE', 'Cancelled supplier', 'Local sponsorship', 'Sponsorship correction', 'INR 5915.00', 'INR 5815.00', 'INR 530.00', 'INR 6420.00']) {
     assert.ok(reportText.toLowerCase().includes(expected.replaceAll(/\s+/g, '').toLowerCase()), `Complete report includes ${expected}`)
   }
   assert.ok(!reportText.includes('Othereventsuppliersecret'))
