@@ -115,17 +115,17 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     const addedCampFee = await request(`/api/students/${studentId}/event-bookings/${booking.id}/fees`, json('POST', { type: 'equipment', label: 'Camp equipment', amount: 500, version: booking.version, sourceCollectionId: receipt.id, reason: 'Add camp equipment' }), managerCookie)
     assert.equal(addedCampFee.status, 200, await addedCampFee.clone().text())
     const campPayment = await request(`/api/students/${studentId}/collections`, json('POST', { requestKey: randomUUID(), receivedOn: today, method: 'bank_transfer', lines: [{ bookingId: booking.id, amount: 2500 }] }), managerCookie)
-    assert.equal(campPayment.status, 409, 'Regular receipts reject new event payments')
-    // Seed a historical camp-only collection to verify old PDF/refund links survive.
-    const { collectStudentFees } = await import('../server/utils/student-collections')
-    const legacyActor = { organizationId, userId: managerId, studentId: null, student: null, dojoIds: [student!.dojoId!], managedDojoIds: [student!.dojoId!], portal: false, manager: true, nodeIds: [], nodes: [], locations: [], label: 'Historical receipt fixture' }
-    const campReceipt = await collectStudentFees(legacyActor, studentId, { requestKey: randomUUID(), receivedOn: today, method: 'bank_transfer', lines: [{ bookingId: booking.id, amount: 2500 }] })
+    assert.equal(campPayment.status, 200, await campPayment.clone().text())
+    const campReceipt = await campPayment.json() as any
     await expectPdf(`/api/fee-collections/${campReceipt.id}/receipt`, managerCookie)
     const eventDetail = await (await request(`/api/events/${camp.id}`, {}, managerCookie)).json() as any
     assert.equal(eventDetail.bookings[0]!.balance.outstanding, 3000)
     assert.equal(eventDetail.finances.collected, 2500)
     const laterCampFee = await request(`/api/students/${studentId}/event-bookings/${booking.id}/fees`, json('POST', { type: 'transport', label: 'Later camp transport', amount: 200, version: eventDetail.bookings[0]!.version, sourceCollectionId: campReceipt.id, reason: 'Transport added after payment' }), managerCookie)
     assert.equal(laterCampFee.status, 200, await laterCampFee.clone().text())
+    await expectPdf(`/api/events/${camp.id}/financial-report`, managerCookie)
+    assert.equal((await request(`/api/events/${camp.id}/financial-report`, {}, outsideCookie)).status, 404)
+    assert.equal((await request(`/api/events/${camp.id}/financial-report`)).status, 401)
     const finalDetail = await (await request(`/api/events/${camp.id}`, {}, managerCookie)).json() as any
     assert.equal(finalDetail.bookings[0]!.balance.outstanding, 3200)
     assert.equal(finalDetail.finances.collected, 2500)
@@ -196,11 +196,12 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       { newCharge: { key: randomUUID(), type: 'uniform', label: 'One-save uniform' }, amount: 700 },
       { newCharge: { key: randomUUID(), type: 'equipment', label: 'One-save equipment' }, amount: 300 },
       { gradingAttemptId: simpleAttempt!.id, amount: 900 },
+      { bookingId: activeBooking.id, amount: 400 },
     ] }
     const oneSave = await request(`/api/students/${studentId}/collections`, json('POST', oneSaveBody), managerCookie)
     assert.equal(oneSave.status, 200, await oneSave.clone().text())
     const oneReceipt = await oneSave.json() as any
-    assert.equal(oneReceipt.amount, 2900)
+    assert.equal(oneReceipt.amount, 3300)
     assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeSimple.charges + 2)
     assert.equal((await db.select().from(tables.payments)).length, beforeSimple.payments + 4)
     const repeated = await request(`/api/students/${studentId}/collections`, json('POST', oneSaveBody), managerCookie)
@@ -247,17 +248,17 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       const browserReceipts = await checkReceiptBrowser(base, stateCookie, browserStudent!.id, async () => {
         assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges)
         assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts)
-      }, 'Browser camp fee')
+      }, guestBooking!.reference, 'Browser camp fee')
       assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, reviewBooking!.id) }))!.studentId, null)
       const browserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.receiptId) })
-      assert.equal(browserReceipt!.amount, 1850)
-      assert.equal(browserReceipt!.allocations.length, 2)
+      assert.equal(browserReceipt!.amount, 2250)
+      assert.equal(browserReceipt!.allocations.length, 3)
       assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts + 1, 'Edit saves keep the original receipt count')
       assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges + 1)
       await expectPdf(`/api/fee-collections/${browserReceipts.receiptId}/receipt`, stateCookie)
-      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.studentId, null, 'Regular receipts do not link event guests')
+      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.studentId, browserStudent!.id, 'Shared receipt links the existing booking without recreating it')
       const campBrowserDetail = await (await request(`/api/events/${browserCamp.id}`, {}, stateCookie)).json() as any
-      assert.equal(campBrowserDetail.finances.collected, 0, 'Regular fees do not collect camp payments')
+      assert.equal(campBrowserDetail.finances.collected, 400, 'Only the camp portion reaches event finance')
 
     }
   } catch (error) {

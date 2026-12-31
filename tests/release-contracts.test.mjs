@@ -249,7 +249,7 @@ test('refunds preserve original payments and flow through balances and reports',
 test('finance managers receive scoped receipt and refund access', async () => {
   const layout = await read('app/layouts/default.vue')
   const permissions = await read('server/utils/permissions.ts')
-  assert.match(layout, /\{ label: 'Regular fee receipts', to: '\/receipts'/)
+  assert.match(layout, /\{ label: 'Fee receipts', to: '\/receipts'/)
   assert.match(permissions, /financeManagerRoles/)
   assert.match(permissions, /isDojoWithinHierarchyNode\(organizationId, dojoId, assignment\.scopeId\)/)
 })

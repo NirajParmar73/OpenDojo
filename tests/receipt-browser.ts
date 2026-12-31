@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 
 // Uses an isolated Chrome profile and the disposable integration-test server.
-export async function checkReceiptBrowser(base: string, cookie: string, studentId: number, checkDraft: () => Promise<void>, campFeeLabel = 'Camp / event') {
+export async function checkReceiptBrowser(base: string, cookie: string, studentId: number, checkDraft: () => Promise<void>, bookingReference: string, campFeeLabel = 'Camp / event') {
   const executable = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
   assert.ok(existsSync(executable), 'Chrome is required for the requested browser check')
   const profile = mkdtempSync(join(tmpdir(), 'opendojo-receipt-browser-'))
@@ -129,15 +129,20 @@ export async function checkReceiptBrowser(base: string, cookie: string, studentI
     await until(() => evaluate(`(${form}).querySelectorAll('h4').length === 1`), 'regular additional fee row')
     await click(`(${row}).querySelector('button[aria-haspopup="listbox"]')`)
     await until(() => evaluate('document.querySelectorAll(\'[role=option]\').length > 0'), 'regular fee options')
-    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role=option]')).some(option => ['Camp / event', ${JSON.stringify(campFeeLabel)}].includes(option.textContent.trim()))`), false, 'Camp categories and configured camp fee plans are excluded from regular receipts')
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' })
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' })
-    await click(`(${form}).querySelector('[aria-label="Remove additional fee 1"]')`)
-    assert.equal(await evaluate(`!!document.querySelector('a[href="/event-finance"]')`), true, 'Event finance has a separate destination')
+    assert.equal(await evaluate('Array.from(document.querySelectorAll(\'[role=option]\')).some(option => option.textContent.trim() === \'Camp / event\')'), true, 'Camp payment category is available')
+    assert.equal(await evaluate(`Array.from(document.querySelectorAll('[role=option]')).some(option => option.textContent.trim() === ${JSON.stringify(campFeeLabel)})`), false, 'Camp catalog plans cannot create disconnected charges')
+    await click('Array.from(document.querySelectorAll(\'[role=option]\')).find(option => option.textContent.trim() === \'Camp / event\')')
+    await click('Array.from(document.querySelectorAll(\'[role=dialog] details > summary\')).find(summary => summary.textContent.trim() === \'Register or link a camp booking\')')
+    await until(() => evaluate('!!document.querySelector(\'[role=dialog] input[placeholder="EV-..."]\')'), 'booking link controls')
+    await setValue('document.querySelector(\'[role=dialog] input[placeholder="EV-..."]\')', bookingReference)
+    await click('Array.from(document.querySelectorAll(\'[role=dialog] button\')).find(button => button.textContent.trim() === \'Link existing booking\')')
+    await until(() => evaluate(`(${row}).textContent.includes(${JSON.stringify(bookingReference)}) && (${row}).querySelector('input[type=number]').value === '100'`), 'linked booking selected with its existing balance')
+    await setValue(`(${row}).querySelector('input[type=number]')`, '4.00')
+    assert.equal(await evaluate(`!!document.querySelector('a[href="/event-finance"]')`), true, 'Event finance remains separate')
     await click(`Array.from((${form}).querySelectorAll('button')).find(button => button.textContent.trim() === 'Save receipt')`)
     await until(() => evaluate('document.body.textContent.includes(\'Receipt saved\')'), 'saving corrected regular receipt')
-    assert.deepEqual(await evaluate(`Array.from((${form}).querySelectorAll('[data-existing-receipt] input[type=number]')).map(input => input.value)`), ['11', '7.5'])
-    console.log('PASS: regular receipts preserve correction history and exclude camp categories and fee plans')
+    assert.deepEqual(await evaluate(`Array.from((${form}).querySelectorAll('[data-existing-receipt] input[type=number]')).map(input => input.value)`), ['11', '7.5', '4'])
+    console.log('PASS: receipt edit links an existing booking, accepts a partial camp payment and preserves one combined receipt')
     console.log('PASS: browser monthly default, add/remove fee rows, unsaved draft isolation and one-click receipt save')
     await send('Browser.close').catch(() => {})
     return { receiptId }

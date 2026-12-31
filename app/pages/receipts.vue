@@ -3,7 +3,7 @@
     <section class="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
       <div>
         <p class="text-sm font-semibold text-primary">FINANCE</p>
-        <h2 class="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Regular fee receipts</h2>
+        <h2 class="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Fee receipts</h2>
         <p class="mt-2 text-sm text-slate-500 dark:text-slate-400">Payments and linked refunds in the dojos you can access.</p>
       </div>
       <div class="flex gap-2">
@@ -13,7 +13,7 @@
     </section>
 
     <UModal v-model:open="receiptEditorOpen" title="Edit receipt" description="Update this receipt or add fees while keeping its receipt number. Expand Manage fees and refunds for charge corrections or refunds."><template #body><StudentFeeCollection v-if="receiptEditor" :key="`${receiptEditor.studentId}-${receiptEditor.paymentId}-${receiptEditor.collectionId}`" :student-id="receiptEditor.studentId" :source-payment-id="receiptEditor.paymentId" :source-collection-id="receiptEditor.collectionId" :show-management="receiptEditor.showManagement" @saved="refresh(); refreshCollections()" /></template></UModal>
-    <p class="mb-5 text-sm text-slate-500">Regular fee receipts and historical combined receipts. <NuxtLink to="/event-finance" class="font-medium text-primary underline">Event and camp receipts</NuxtLink> are managed in event finance.</p>
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-3"><p class="text-sm text-slate-500">Separate and combined student receipts. Outside participant receipts are available in <NuxtLink to="/event-finance" class="font-medium text-primary underline">event &amp; camp finance</NuxtLink>.</p><USelect v-model="receiptScope" :items="scopeOptions" aria-label="Filter receipts" /></div>
     <UCard>
       <div v-if="pending || collectionsPending" class="space-y-3"><USkeleton v-for="item in 6" :key="item" class="h-14" /></div>
       <UAlert v-else-if="error || collectionsError" color="error" title="Could not load recent receipts" description="Please try again." />
@@ -71,19 +71,22 @@ type Receipt = { id: number, receiptNumber: string, amount: number, tuitionAmoun
 const { user } = useUserSession()
 const { data: receipts, pending, error, refresh } = await useFetch<Receipt[]>('/api/payments/recent')
 const { data: collectionReceipts, pending: collectionsPending, error: collectionsError, refresh: refreshCollections } = await useFetch('/api/fee-collections')
-type ReceiptRow = Receipt & { key: string, kind: 'payment' | 'collection', pdfUrl: string, createdAt?: string }
+const receiptScope = ref('all')
+const scopeOptions = [{ label: 'All student receipts', value: 'all' }, { label: 'Regular fees only', value: 'regular' }, { label: 'Event fees only', value: 'event' }, { label: 'Combined fees', value: 'combined' }]
+type ReceiptRow = Receipt & { key: string, kind: 'payment' | 'collection', pdfUrl: string, createdAt?: string, financeScope: string }
 const receiptRows = computed<ReceiptRow[]>(() => [
-  ...(receipts.value || []).map(receipt => ({ ...receipt, createdAt: receipt.paymentDate, key: `payment:${receipt.id}`, kind: 'payment' as const, pdfUrl: `/api/payments/${receipt.id}/receipt` })),
-  ...(collectionReceipts.value || []).filter(receipt => receipt.financeScope !== 'event').map(receipt => ({
+  ...(receipts.value || []).map(receipt => ({ ...receipt, financeScope: 'regular', createdAt: receipt.paymentDate, key: `payment:${receipt.id}`, kind: 'payment' as const, pdfUrl: `/api/payments/${receipt.id}/receipt` })),
+  ...(collectionReceipts.value || []).map(receipt => ({
     id: receipt.id, key: `collection:${receipt.id}`, kind: 'collection' as const,
+    financeScope: receipt.financeScope,
     receiptNumber: receipt.receiptNumber, amount: receipt.amount, tuitionAmount: 0,
-    paymentDate: receipt.receivedOn, createdAt: receipt.createdAt, feePlanName: `${receipt.financeScope === 'historical_combined' ? 'Historical combined receipt: ' : ''}${receipt.feeLabels.join(', ') || 'Regular fees'}`,
+    paymentDate: receipt.receivedOn, createdAt: receipt.createdAt, feePlanName: receipt.feeLabels.join(', ') || 'Fees',
     refundedAmount: receipt.refundedAmount, refundableAmount: receipt.refundableAmount,
     refundedTuitionAmount: 0, refundableTuitionAmount: 0, refunds: [],
     student: { id: receipt.studentId, name: `${receipt.firstName} ${receipt.lastName}`, dojoName: receipt.dojoName || 'Unassigned' },
     pdfUrl: `/api/fee-collections/${receipt.id}/receipt`,
   })),
-].sort((a, b) => b.paymentDate.slice(0, 10).localeCompare(a.paymentDate.slice(0, 10)) || Date.parse(b.createdAt || b.paymentDate) - Date.parse(a.createdAt || a.paymentDate) || b.id - a.id))
+].filter(receipt => receiptScope.value === 'all' || receipt.financeScope === receiptScope.value).sort((a, b) => b.paymentDate.slice(0, 10).localeCompare(a.paymentDate.slice(0, 10)) || Date.parse(b.createdAt || b.paymentDate) - Date.parse(a.createdAt || a.paymentDate) || b.id - a.id))
 const receiptEditorOpen = ref(false)
 const receiptEditor = ref<{ studentId: number, paymentId?: number, collectionId?: number, showManagement?: boolean } | null>(null)
 function editReceipt(receipt: ReceiptRow, showManagement = false) {

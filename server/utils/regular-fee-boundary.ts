@@ -1,12 +1,12 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import { db, tables } from './database'
 
-// Applies to new receipt lines only. Existing mixed receipt allocations remain
-// editable and refundable so historical receipts retain their identities.
+// Charge definitions belong to their module. Payment receipts may freely combine
+// existing regular charges and event bookings through collectStudentFeesInTx.
 export async function assertRegularFeeLines(organizationId: number, input: unknown) {
   const lines = input && typeof input === 'object' && 'lines' in input && Array.isArray(input.lines) ? input.lines : []
   const rows = lines.filter((line): line is Record<string, any> => !!line && typeof line === 'object')
-  const reject = () => { throw createError({ statusCode: 409, statusMessage: 'Record camp and event charges and payments in Event & camp finance. Regular fee receipts cannot include new event fees.' }) }
+  const reject = () => { throw createError({ statusCode: 409, statusMessage: 'Define camp and event charges in Event & camp finance. To receive payment, select the existing booking in Create receipt.' }) }
   if (rows.some(row => row.bookingId !== undefined || row.newCharge?.type === 'camp')) reject()
   const planIds = rows.flatMap(row => Number.isSafeInteger(row.newCharge?.feePlanId) ? [row.newCharge.feePlanId as number] : [])
   const chargeIds = rows.flatMap(row => Number.isSafeInteger(row.chargeId) ? [row.chargeId as number] : [])

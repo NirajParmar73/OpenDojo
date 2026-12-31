@@ -180,8 +180,8 @@ const allNavigation = [
     items: [
       { label: 'Event & camp finance', to: '/event-finance', icon: 'i-lucide-tent-tree' },
       { label: 'Regular fee finance', to: '/finance', icon: 'i-lucide-chart-no-axes-combined' },
-      { label: 'Regular fee payments', to: '/fees', icon: 'i-lucide-circle-dollar-sign' },
-      { label: 'Regular fee receipts', to: '/receipts', icon: 'i-lucide-receipt-text' },
+      { label: 'Collect fees', to: '/fees', icon: 'i-lucide-circle-dollar-sign' },
+      { label: 'Fee receipts', to: '/receipts', icon: 'i-lucide-receipt-text' },
       { label: 'Operating expenses', to: '/finance/expenses', icon: 'i-lucide-receipt-indian-rupee' },
     ],
   },
