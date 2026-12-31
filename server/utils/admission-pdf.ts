@@ -51,7 +51,7 @@ export async function createAdmissionPdf(application: any, organization: any) {
   const headerY = 30
 
   doc.roundedRect(MARGIN, headerY, contentWidth, 82, 13).fill(PURPLE)
-  const logoPath = organization.logo ? path.join(process.cwd(), 'public', organization.logo) : null
+  const logoPath = organization.logo ? path.join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', organization.logo) : null
   if (logoPath && fs.existsSync(logoPath)) {
     try {
       doc.roundedRect(MARGIN + 13, headerY + 12, 58, 58, 10).fill('#ffffff')
@@ -77,7 +77,7 @@ export async function createAdmissionPdf(application: any, organization: any) {
     .text(upper(formatDate(application.submittedAt)), MARGIN + contentWidth - 145, headerY + 40, { width: 132, align: 'right', lineBreak: false })
 
   const summaryY = 124
-  const photoPath = application.photoPath ? path.join(process.cwd(), 'public', application.photoPath) : null
+  const photoPath = application.photoPath ? path.join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', application.photoPath) : null
   if (photoPath && fs.existsSync(photoPath)) {
     try {
       doc.roundedRect(MARGIN, summaryY, 62, 76, 9).strokeColor('#cbd5e1').lineWidth(0.8).stroke()

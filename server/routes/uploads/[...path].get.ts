@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { extname, resolve, sep } from 'node:path'
 
-const uploadsRoot = resolve(process.cwd(), 'public', 'uploads')
+const uploadsRoot = resolve(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', 'uploads')
 
 const contentTypes: Record<string, string> = {
   '.gif': 'image/gif',

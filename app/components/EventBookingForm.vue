@@ -1,6 +1,6 @@
 <template>
   <UCard>
-    <template #header><div class="flex items-center justify-between gap-3"><h3 class="font-semibold">{{ initial ? `Edit ${initial.reference}` : 'Register for this event' }}</h3><UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Close registration" @click="$emit('cancel')" /></div></template>
+    <template #header><div class="flex items-center justify-between gap-3"><h3 class="font-semibold">{{ initial ? `Edit ${initial.reference}` : portal ? 'Register for this event' : 'Add organization student' }}</h3><UButton color="neutral" variant="ghost" icon="i-lucide-x" aria-label="Close registration" @click="$emit('cancel')" /></div></template>
     <form class="booking-form space-y-5" @submit.prevent="save">
       <UAlert v-if="error" color="error" :title="error" />
       <template v-if="!initial && event.registrationMode === 'public'">
@@ -14,8 +14,9 @@
         </UFormField>
         <p v-if="selectedPackage" class="text-sm text-slate-500">The selected package fixes accommodation and transport inclusions for every attendee.</p>
       </template>
+      <p v-if="!initial && !portal" class="text-sm text-slate-500">This adds an event booking for an existing student. Fees and receipts are managed in this event. Outside participants should use the invite link.</p>
       <p class="text-sm text-slate-500">Parents can be entered here without an account or an existing guardian record. Missing names can be completed later; the booking remains provisional until all required details and consent are supplied.</p>
-      <label v-if="!initial" class="block">Student<select v-model.number="form.studentId" required @change="setStudent"><option :value="0" disabled>Select student</option><option v-for="student in students" :key="student.id" :value="student.id">{{ student.name }}</option></select></label>
+      <label v-if="!initial" class="block">Organization student<select v-model.number="form.studentId" required @change="setStudent"><option :value="0" disabled>Select student</option><option v-for="student in students" :key="student.id" :value="student.id">{{ student.name }}{{ student.membershipNumber ? ` - ${student.membershipNumber}` : '' }}</option></select></label>
       <p v-if="initial?.registrationForm" class="text-sm">Fee package: <strong>{{ initial.registrationForm.name }}</strong> · {{ studentCount }} students and {{ parentCount }} accompanying people · Included services and age concessions are fixed from the approved request.</p>
       <label v-else class="block">Who is attending?<select v-model.number="parentCount" @change="setParents"><option :value="0">Student only</option><option v-for="count in event.registrationMode === 'public' ? 10 : 2" :key="count" :value="count">Student + {{ count }} accompanying {{ count === 1 ? 'person' : 'people' }}</option></select></label>
       <p v-if="!event.transportProvided" class="text-sm text-slate-500">Travel is arranged by students and parents; this event does not provide transport.</p>
@@ -45,7 +46,7 @@
       <label v-if="canManage" class="block">Discount before tax ({{ event.currency }})<input v-model.number="discount" type="number" min="0" step="0.01"></label>
       <div class="rounded-xl border border-primary/25 bg-primary/5 p-4"><div class="flex justify-between gap-3"><span>{{ form.attendees.length }} attendees · subtotal</span><strong>{{ formatMinor(quote.subtotal) }}</strong></div><div v-if="quote.discount" class="mt-2 flex justify-between"><span>Discount</span><span>−{{ formatMinor(quote.discount) }}</span></div><div class="mt-2 flex justify-between"><span>Tax</span><span>{{ formatMinor(quote.tax) }}</span></div><div class="mt-3 flex justify-between border-t border-primary/20 pt-3 font-semibold"><span>Booking total</span><span>{{ formatMinor(quote.total) }}</span></div><p v-if="event.confirmationRule === 'deposit'" class="mt-3 text-sm">Confirmation deposit: {{ formatMinor(Math.min(event.deposit, quote.total)) }} per booking.</p></div>
       <label v-if="!initial" class="flex items-start gap-2"><input v-model="form.waitlist" type="checkbox" class="mt-1">Join the waiting list only (no reserved places or payment due until promoted).</label>
-      <div class="flex gap-3"><UButton type="submit" :loading="saving" :disabled="!initial && !form.studentId">{{ initial ? 'Save booking details' : 'Submit registration' }}</UButton><UButton color="neutral" variant="ghost" @click="$emit('cancel')">Cancel</UButton></div>
+      <div class="flex gap-3"><UButton type="submit" :loading="saving" :disabled="!initial && !form.studentId">{{ initial ? 'Save booking details' : portal ? 'Submit registration' : 'Add to event' }}</UButton><UButton color="neutral" variant="ghost" @click="$emit('cancel')">Cancel</UButton></div>
     </form>
   </UCard>
 </template>

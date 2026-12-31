@@ -1,5 +1,7 @@
 # Nuxt Starter Template
 
+For OpenDojo development, use the [isolated local demo](docs/local-demo.md) to test dummy students, events and payments separately from production. Run `pnpm demo:setup`, then `pnpm demo:dev`.
+
 [![Nuxt UI](https://img.shields.io/badge/Made%20with-Nuxt%20UI-00DC82?logo=nuxt&labelColor=020420)](https://ui.nuxt.com)
 
 Use this template to get started with [Nuxt UI](https://ui.nuxt.com) quickly.

@@ -40,10 +40,10 @@ export async function saveUploadedFile(
   const ext = extname(filePart.filename) || '.jpg'
   const uniqueName = `${randomUUID()}${ext}`
   const relativePath = `/uploads/${subfolder}/${uniqueName}`
-  const absolutePath = join(process.cwd(), 'public', relativePath)
+  const absolutePath = join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', relativePath)
 
   // Ensure directory exists
-  const dir = join(process.cwd(), 'public', 'uploads', subfolder)
+  const dir = join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', 'uploads', subfolder)
   if (!existsSync(dir)) {
     await mkdir(dir, { recursive: true })
   }

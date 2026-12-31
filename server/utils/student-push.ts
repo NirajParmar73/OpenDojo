@@ -37,6 +37,7 @@ export async function requireStudentPushRecipient(event: H3Event) {
 }
 
 export async function sendPushToStudents(studentIds: number[], payload: StudentPushPayload): Promise<PushResult> {
+  if (process.env.OPENDOJO_ENV === 'demo') return { configured: false, subscriptions: 0, delivered: 0, failed: 0 }
   const recipientIds = [...new Set(studentIds.filter(Number.isInteger))]
   const vapid = pushConfiguration()
   if (!vapid.configured || !recipientIds.length) {

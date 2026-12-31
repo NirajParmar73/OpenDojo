@@ -1,5 +1,6 @@
 <template>
   <div class="space-y-5">
+    <UAlert v-if="closureReason" color="warning" title="Public registration is unavailable" :description="`${closureReason} Update the event status or registration deadline in Settings. Replacing the link does not reopen registration.`" />
     <UCard v-if="event.registrationMode === 'public'">
       <template #header><div class="flex flex-wrap items-center justify-between gap-2"><h3 class="font-semibold">Registration forms and fee packages</h3><UButton size="sm" icon="i-lucide-plus" @click="startForm()">Add form</UButton></div></template>
       <p class="text-sm text-slate-600 dark:text-slate-300">Create a local, outstation, or dojo-specific form. Each has its own link, fixed inclusions, student fee and accompanying-person fee. Applicants cannot change the included services. Under-fives are free.</p>
@@ -14,11 +15,11 @@
       <template #header><h3 class="font-semibold">Invitation and public registration</h3></template>
       <p class="text-sm text-slate-600 dark:text-slate-300">The general link uses the event-wide prices and optional service choices. For fixed local or outstation fees, share one of the specific form links above. New requests enter a review queue; they do not reserve places until approved.</p>
       <div class="mt-4 flex flex-wrap items-center gap-2">
-        <UButton v-if="!event.publicRegistrationEnabled" :disabled="event.status !== 'open'" :loading="busy === 'link'" icon="i-lucide-link" @click="changeLink('enable')">Enable public form</UButton>
+        <UButton v-if="!event.publicRegistrationEnabled" :disabled="Boolean(closureReason)" :loading="busy === 'link'" icon="i-lucide-link" @click="changeLink('enable')">Enable public form</UButton>
         <template v-else><UButton icon="i-lucide-copy" :loading="busy === 'copy'" @click="copyLink">Copy link</UButton><UButton :href="whatsAppUrl" target="_blank" rel="noopener" color="success" variant="outline" icon="i-lucide-message-circle">Share on WhatsApp</UButton><UButton color="neutral" variant="outline" :loading="busy === 'link'" @click="changeLink('disable')">Disable form</UButton><UButton color="neutral" variant="ghost" :loading="busy === 'link'" @click="changeLink('rotate')">Replace link</UButton></template>
       </div>
       <p v-if="event.publicRegistrationEnabled" class="mt-3 break-all rounded-lg bg-slate-50 p-3 font-mono text-xs dark:bg-slate-900">{{ link }}</p>
-      <p v-if="event.status !== 'open'" class="mt-3 text-sm text-amber-600">Open the event to accept new requests. You can still review existing requests while it is closed.</p>
+      <p class="mt-3 text-xs text-slate-500">Replacing the link revokes the previous URL. It does not change the event status or registration deadline.</p>
       <div class="mt-5 border-t border-slate-200 pt-4 dark:border-slate-800">
         <h4 class="font-medium">Invitation letters (PDF)</h4>
         <p class="mt-1 text-xs text-slate-500">The generated letter uses the organization's current name and logo, and the invitation text in Event settings. You can also attach an existing PDF, up to 5 MB.</p>
@@ -55,7 +56,9 @@
 </template>
 <script setup lang="ts">
 import { eventCharge } from '#shared/utils/event-finance'
+import { eventRegistrationClosureReason } from '#shared/utils/event-registration'
 const props = defineProps<{ event: any, requests: any[], bookings: any[], students: any[], invitation: any, summary: any, endpoint: string }>()
+const closureReason = computed(() => eventRegistrationClosureReason(props.event))
 const emit = defineEmits(['changed'])
 const toast = useToast()
 type FeeForm = { name: string, audience: string, description: string, studentFee: number, companionFee: number, taxPercent: number, includesTraining: boolean, includesMeals: boolean, includesAccommodation: boolean, includesTransportOut: boolean, includesTransportReturn: boolean, enabled: boolean }

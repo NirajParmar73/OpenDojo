@@ -11,6 +11,7 @@ const schema = z.object({
 })
 
 export default defineEventHandler(async event => {
+  if (process.env.OPENDOJO_ENV === 'demo') throw createError({ statusCode: 503, statusMessage: 'Email delivery is disabled in the local demo.' })
   const body = await readValidatedBody(event, schema.parse)
   if (body.website) return { success: true }
   const recipient = String(useRuntimeConfig(event).public.supportEmail || '').trim()

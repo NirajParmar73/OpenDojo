@@ -34,7 +34,7 @@ export default defineEventHandler(async (event) => {
 
   // Delete the file from disk
   try {
-    const filePath = path.join(process.cwd(), 'public', doc.fileUrl)
+    const filePath = path.join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', doc.fileUrl)
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath)
     }

@@ -7,6 +7,7 @@ const hash = (value: string) => crypto.createHash('sha256').update(value).digest
 const configured = () => Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD && process.env.EMAIL_FROM)
 
 export async function sendVerificationEmail(event: any, user: { id: number, email: string, name: string }) {
+  if (process.env.OPENDOJO_ENV === 'demo') throw createError({ statusCode: 503, statusMessage: 'Email delivery is disabled in the local demo.' })
   if (!configured()) throw createError({ statusCode: 503, statusMessage: 'Email delivery is not configured' })
   const existing = await db.query.emailVerificationTokens.findFirst({ where: eq(tables.emailVerificationTokens.userId, user.id) })
   if (existing && Date.now() - existing.sentAt.getTime() < 60_000) throw createError({ statusCode: 429, statusMessage: 'Please wait a minute before requesting another email' })

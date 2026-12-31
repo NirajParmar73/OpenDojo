@@ -1,5 +1,6 @@
 <template>
   <UApp>
+    <div v-if="runtimeConfig.public.appEnvironment === 'demo'" role="status" class="bg-amber-200 px-4 py-2 text-center text-sm font-semibold text-amber-950">LOCAL DEMO · Dummy data · Separate from your live organization</div>
     <NuxtLayout>
       <NuxtPage/>
     </NuxtLayout>

@@ -8,13 +8,14 @@ import type { EventAnswer, EventAttendee, EventGuestProfile, EventPrices, EventR
 import { bookingSchema, bookingUpdateSchema, costSchema, costUpdateSchema, eventRequestCorrectionSchema, eventSchema, ledgerSchema, validateEventAnswers } from './event-validation'
 import { formPrices, formSnapshot } from './event-registration-forms'
 import { tournamentAge } from '../../shared/utils/tournament-participation'
+import { eventRegistrationDate } from '../../shared/utils/event-registration'
 import { z } from 'zod'
 
 type Camp = typeof tables.campEvents.$inferSelect
 type Booking = typeof tables.eventBookings.$inferSelect
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 const managerRoles = ['owner', 'admin', 'country_head', 'state_head', 'district_head', 'city_head', 'zone_head', 'dojo_head']
-const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+const today = eventRegistrationDate
 const fail = (message: string, statusCode = 400): never => { throw createError({ statusCode, statusMessage: message }) }
 function validate<T extends z.ZodType>(schema: T, input: unknown): z.output<T> {
   const result = schema.safeParse(input)
@@ -149,7 +150,7 @@ export async function getEventDetail(actor: Actor, id: number) {
   const invitation = manager ? await db.query.eventInvitations.findFirst({ where: eq(tables.eventInvitations.eventId, id), columns: { filename: true, uploadedAt: true } }) : null
   const active = bookings.filter(booking => reservingStatuses.includes(booking.status as 'pending'))
   return {
-    event: manager ? event : publicEvent(event), canManage: manager, canDelete: manager && !deletionReason, deletionReason, portal: actor.portal,
+    event: manager ? event : { ...publicEvent(event), registrationForms: event.registrationForms.filter(form => form.enabled).map(formSnapshot) }, canManage: manager, canRegisterStudents: !actor.portal && actor.manager && visible(actor, event), canDelete: manager && !deletionReason, deletionReason, portal: actor.portal,
     registrationPackages: event.registrationForms.filter(form => form.enabled).map(formSnapshot),
     occupancy: eventOccupancy(bookings),
     bookings: allowed.map(booking => ({ ...booking, balance: bookingBalance(booking, ledger), paymentStatus: bookingPaymentStatus(booking, ledger), missing: bookingMissingDetails(booking) })),
@@ -292,7 +293,7 @@ async function createEventBookingInTx(tx: Tx, actor: Actor, id: number, body: Bo
     if (body.discount && !canManageEvent(actor, event)) return fail('Only event managers can discount bookings', 403)
     if (bookings.some(booking => booking.studentId === student.id && booking.status !== 'cancelled')) return fail('This student already has an active booking', 409)
     const normalize = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase()
-    if (bookings.some(booking => booking.studentId === null && booking.status !== 'cancelled' && booking.attendees.some(person => person.type === 'student' && normalize(person.name) === normalize(`${student.firstName} ${student.lastName}`) && (person.dateOfBirth || booking.guestProfile?.dateOfBirth) === student.dateOfBirth?.toISOString().slice(0, 10)))) return fail('This student has a public registration. Link its booking reference from the student profile instead of registering again.', 409)
+    if (bookings.some(booking => booking.studentId === null && booking.status !== 'cancelled' && booking.attendees.some(person => person.type === 'student' && normalize(person.name) === normalize(`${student.firstName} ${student.lastName}`) && (person.dateOfBirth || booking.guestProfile?.dateOfBirth) === student.dateOfBirth?.toISOString().slice(0, 10)))) return fail('This student has a public registration. Use the existing booking in this event\'s Participants tab and record its payment in event finance.', 409)
     const attendees = normalizeAttendees(body.attendees, student, [], actor.portal)
     for (const person of attendees) if (person.type === 'student') person.photoPath = student.avatar || undefined
     if (!registrationForm && attendees.some(person => person.underFive)) return fail('The under-five concession is not available on this event')
@@ -321,6 +322,7 @@ export async function setPublicEventRegistration(actor: Actor, id: number, actio
     const event = await eventRecord(actor, id, tx, true)
     if (!canManageEvent(actor, event)) return fail('Only event managers can manage public registration', 403)
     if (parsed.action === 'enable' && event.status !== 'open') return fail('Open the event before enabling its public form')
+    if (parsed.action === 'enable' && event.registrationDeadline < today()) return fail('Update the registration deadline in Settings before enabling the public form')
     const publicRegistrationToken = parsed.action === 'rotate' || !event.publicRegistrationToken ? randomBytes(32).toString('hex') : event.publicRegistrationToken
     const publicRegistrationEnabled = parsed.action !== 'disable' && (parsed.action !== 'rotate' || event.publicRegistrationEnabled)
     const [saved] = await tx.update(tables.campEvents).set({ publicRegistrationToken, publicRegistrationEnabled, updatedAt: new Date() }).where(eq(tables.campEvents.id, id)).returning()

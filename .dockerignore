@@ -6,6 +6,9 @@ node_modules
 node_modules.repair-backup
 .nuxt
 .output
+.data
+.cache
+.nuxt-*
 database.sqlite
 public/uploads
 *.log

@@ -28,7 +28,8 @@ const scopeMessage = computed(() => `Access to ${scope.value?.nodes.length || 0}
 const reports = [
   { title: 'Student progress', description: 'Download a branded student journey report with attendance and grading history.', to: '/reports/student-progress', icon: 'i-lucide-file-badge' },
   { title: 'Attendance', description: 'Review attendance for a hierarchy entity or dojo, then download individual records.', to: '/reports/attendance', icon: 'i-lucide-calendar-check-2' },
-  { title: 'Revenue & expenses', description: 'Compare fee collections, paid operating costs, and net revenue by dojo.', to: '/reports/finance', icon: 'i-lucide-chart-no-axes-combined' },
+  { title: 'Regular fees & expenses', description: 'Compare fee collections, paid operating costs, and net revenue by dojo.', to: '/reports/finance', icon: 'i-lucide-chart-no-axes-combined' },
+  { title: 'Event & camp finance', description: 'Review event collections, refunds, supplier balances and profit; export its own reports.', to: '/event-finance', icon: 'i-lucide-tent-tree' },
   { title: 'Tournament achievements', description: 'Download tournament participation, results, and medal summaries for your territory.', to: '/reports/tournaments', icon: 'i-lucide-trophy' },
 ]
 </script>

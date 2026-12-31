@@ -2,7 +2,7 @@
   <NuxtPage v-if="$route.path !== '/finance'" />
   <div v-else class="mx-auto max-w-7xl">
     <section class="mb-7 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-      <div><p class="text-sm font-semibold text-primary">FINANCE</p><h2 class="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Collections overview</h2><p class="mt-2 text-sm text-slate-500 dark:text-slate-400">See who needs a follow-up before their fee balance falls behind.</p></div>
+      <div><p class="text-sm font-semibold text-primary">FINANCE</p><h2 class="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Regular fee finance</h2><p class="mt-2 text-sm text-slate-500 dark:text-slate-400">See who needs a follow-up before their fee balance falls behind.</p></div>
       <div class="flex flex-wrap gap-2"><USelect v-model="selectedDojoId" :items="dojoOptions" placeholder="All accessible dojos" class="w-52" /><UButton to="/fees" icon="i-lucide-circle-dollar-sign">Record payment</UButton></div>
     </section>
 
@@ -10,7 +10,7 @@
       <NuxtLink v-for="action in financeActions" :key="action.to" :to="action.to" class="group rounded-2xl border border-slate-200 bg-white p-4 transition hover:border-primary/40 hover:shadow-sm dark:border-slate-800 dark:bg-slate-900"><div class="flex items-center gap-3"><span class="rounded-xl bg-primary/10 p-2 text-primary"><UIcon :name="action.icon" class="h-5 w-5" /></span><div><p class="font-medium group-hover:text-primary">{{ action.label }}</p><p class="mt-0.5 text-xs text-slate-500">{{ action.description }}</p></div></div></NuxtLink>
     </nav>
 
-    <EventFinanceSummary />
+    <p class="mb-6 text-sm text-slate-500">Regular student fees and operating expenses. <NuxtLink to="/event-finance" class="font-medium text-primary underline">Open event &amp; camp finance</NuxtLink> for participant payments and event costs.</p>
 
     <div v-if="pending" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><USkeleton v-for="index in 4" :key="index" class="h-28 rounded-2xl" /></div>
     <UAlert v-else-if="error" color="error" title="Unable to load collections" :description="error.message" />

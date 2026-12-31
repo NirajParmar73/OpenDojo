@@ -158,6 +158,41 @@ try {
   assert.equal(branchDetail.registrationRequests.length, 0)
   assert.equal(branchDetail.costs.length, 0)
   console.log('PASS: generic organization event admits independent participants without dojo or student links')
+
+  const { saveEventBookingFee } = await import('../server/utils/event-booking-fees')
+  const beforeSeparateCharges = (await db.select().from(tables.studentFeeCharges)).length
+  const guestExtra = { version: (await service.getEventDetail(staff, genericEvent!.id)).bookings[0]!.version, type: 'equipment', label: 'Event-only training kit', amount: 1000, reason: 'Equipment supplied to outside participant' }
+  await assert.rejects(saveEventBookingFee({ ...staff, dojoIds: [dojo!.id] } as any, genericEvent!.id, genericDetail.bookings[0]!.id, guestExtra), /Only event managers/)
+  const withExtra = await saveEventBookingFee(staff as any, genericEvent!.id, genericDetail.bookings[0]!.id, guestExtra)
+  assert.equal(withExtra.studentId, null)
+  assert.equal(withExtra.additionalFees[0]!.amount, 1000)
+  await assert.rejects(saveEventBookingFee(staff as any, genericEvent!.id, withExtra.id, guestExtra), /booking changed/)
+  assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeSeparateCharges, 'Outside event extras do not create regular student charges')
+  assert.equal((await db.select().from(tables.payments)).length, 0, 'Outside event extras do not create regular payments')
+  assert.equal((await service.getEventDetail(staff, genericEvent!.id)).finances!.collected, 100000, 'A charge never creates received cash')
+  console.log('PASS: independent guest charges retain event tax/prices, reject stale and unauthorized edits, and leave regular fees untouched')
+
+
+  const separateCamp = (await service.saveEvent(staff, { ...body, name: 'Admin-added students camp', registrationMode: 'public', capacity: 10 }))!
+  const ownStudentInput = { requestKey: randomUUID(), studentId: students[3]!.id, attendees: [{ type: 'student', name: 'Untrusted browser name' }], contactName: 'Parent', contactPhone: '9000000000', consent: { name: 'Parent', phone: '9000000000', accepted: true } }
+  const ownBooking = (await service.createEventBooking(staff, separateCamp.id, ownStudentInput))!
+  assert.equal(ownBooking.studentId, students[3]!.id)
+  assert.equal(ownBooking.attendees[0]!.name, 'Four Student')
+  assert.equal(ownBooking.attendees[0]!.dateOfBirth, '2012-05-06')
+  assert.equal((await service.createEventBooking(staff, separateCamp.id, ownStudentInput))!.id, ownBooking.id)
+  await assert.rejects(service.createEventBooking(staff, separateCamp.id, { ...ownStudentInput, requestKey: randomUUID() }), /already has an active booking/)
+  await assert.rejects(service.createEventBooking(portal, separateCamp.id, { ...ownStudentInput, studentId: students[0]!.id, requestKey: randomUUID() }), /administrator/)
+  const deniedBranch = { ...staff, dojoIds: [dojo!.id + 1000], managedDojoIds: [dojo!.id + 1000] }
+  await assert.rejects(service.createEventBooking(deniedBranch, separateCamp.id, { ...ownStudentInput, requestKey: randomUUID() }), /outside your access/)
+  const branchCamp = await service.getEventDetail({ ...staff, dojoIds: [dojo!.id] }, separateCamp.id)
+  assert.equal(branchCamp.canRegisterStudents, true)
+  assert.equal(branchCamp.canManage, false)
+  assert.equal(branchCamp.finances, null)
+  await service.addEventTransaction(staff, separateCamp.id, { requestKey: randomUUID(), kind: 'payment', bookingId: ownBooking.id, amount: 100000, method: 'upi', occurredOn: '2026-10-01', description: 'Organization student event deposit' })
+  assert.equal((await db.select().from(tables.payments)).length, 0, 'Event collections do not create tuition payments')
+  assert.equal((await service.getEventDetail(staff, separateCamp.id)).finances!.collected, 100000)
+  console.log('PASS: admins add organization students inside a separate event with idempotency, permissions and an independent ledger')
+
   const generalGroup = { ...genericInput, requestKey: randomUUID(), attendees: [{ type: 'student', name: 'General Group Student', meal: 'Vegetarian' }, ...Array.from({ length: 10 }, (_, index) => ({ type: 'parent', name: `General Guest ${index + 1}`, relationship: 'Guest', meal: 'Vegetarian' }))] }
   const generalGroupSubmission = await publicService.submitPublicEventRegistration(publicHttp, genericLink.token!, generalGroup)
   assert.equal(generalGroupSubmission.quote, genericEvent!.prices.student + 10 * genericEvent!.prices.parent)
@@ -185,6 +220,22 @@ try {
   const localForm = (await formService.saveRegistrationForm(staff, feeEvent!.id, { action: 'create', form: { ...baseForm, name: 'Jaipur local', audience: 'Jaipur students' } })).form!
   const awayForm = (await formService.saveRegistrationForm(staff, feeEvent!.id, { action: 'create', form: { ...baseForm, name: 'Gujarat residential', audience: 'Gujarat dojos', studentFee: 110000, includesAccommodation: true } })).form!
   assert.notEqual(localForm.token, awayForm.token)
+  const feeGeneralLink = await service.setPublicEventRegistration(staff, feeEvent!.id, { action: 'enable' })
+  await db.update(tables.campEvents).set({ registrationDeadline: '2000-01-01' }).where(eq(tables.campEvents.id, feeEvent!.id))
+  for (const token of [feeGeneralLink.token!, localForm.token, awayForm.token]) {
+    await assert.rejects(publicService.publicRegistrationForm(publicHttp, token), /registration closed on 2000-01-01/)
+    await assert.rejects(publicService.submitPublicEventRegistration(publicHttp, token, { ...publicInput, requestKey: randomUUID() }), /registration closed on 2000-01-01/)
+    await assert.rejects(publicService.publicRegistrationForm({ context: { tenant: { id: otherOrg!.id } } } as any, token), error => !error.message.includes('2000-01-01') && error.statusCode === 404)
+  }
+  const replacedExpiredLink = await service.setPublicEventRegistration(staff, feeEvent!.id, { action: 'rotate' })
+  await assert.rejects(publicService.publicRegistrationForm(publicHttp, replacedExpiredLink.token!), /registration closed on 2000-01-01/)
+  await assert.rejects(service.setPublicEventRegistration(staff, feeEvent!.id, { action: 'enable' }), /Update the registration deadline/)
+  await db.update(tables.campEvents).set({ registrationDeadline: feeEvent!.registrationDeadline, status: 'closed' }).where(eq(tables.campEvents.id, feeEvent!.id))
+  await assert.rejects(publicService.publicRegistrationForm(publicHttp, replacedExpiredLink.token!), /event is closed/)
+  await assert.rejects(publicService.publicRegistrationForm(publicHttp, localForm.token), /event is closed/)
+  await db.update(tables.campEvents).set({ status: 'open' }).where(eq(tables.campEvents.id, feeEvent!.id))
+  assert.equal((await publicService.publicRegistrationForm(publicHttp, replacedExpiredLink.token!)).event.name, feeEvent!.name)
+  console.log('PASS: expired and closed general/package links explain the blocker; replacing a link does not reopen registration')
   const awayPublicForm = await publicService.publicRegistrationForm(publicHttp, awayForm.token)
   const localPublicForm = await publicService.publicRegistrationForm(publicHttp, localForm.token)
   assert.equal(awayPublicForm.event.registrationForm?.includesAccommodation, true)

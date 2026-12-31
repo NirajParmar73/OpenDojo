@@ -5,13 +5,14 @@ import sharp from 'sharp'
 import { and, eq, inArray, or, sql } from 'drizzle-orm'
 import type { H3Event } from 'h3'
 import { attendeeRequestsTransport, eventCharge } from '../../shared/utils/event-finance'
+import { eventRegistrationClosureReason, eventRegistrationDate } from '../../shared/utils/event-registration'
 import { db, tables } from './database'
 import { publicEventRegistrationSchema, validateEventAnswers } from './event-validation'
 import { saveUploadedFile } from './upload'
 import { formPrices, formSignature, formSnapshot } from './event-registration-forms'
 
-const unavailable = () => { throw createError({ statusCode: 404, statusMessage: 'This event registration form is unavailable' }) }
-const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+const unavailable = (message = 'This event registration form is unavailable. Please ask the organizer for a current link.') => { throw createError({ statusCode: 404, statusMessage: message }) }
+const today = eventRegistrationDate
 
 export async function publicRegistrationEvent(http: H3Event, token: string) {
   return (await publicRegistrationTarget(http, token)).event
@@ -21,9 +22,11 @@ export async function publicRegistrationTarget(http: H3Event, token: string) {
   if (!/^[a-f0-9]{64}$/.test(token)) return unavailable()
   const event = await db.query.campEvents.findFirst({ where: or(and(eq(tables.campEvents.publicRegistrationToken, token), eq(tables.campEvents.publicRegistrationEnabled, true)), sql`${tables.campEvents.registrationForms} @> ${JSON.stringify([{ token, enabled: true }])}::jsonb`) })
   const tenant = http.context.tenant as { id: number } | undefined
-  if (!event || event.deletedAt || event.status !== 'open' || event.registrationDeadline < today() || (tenant && tenant.id !== event.organizationId)) return unavailable()
+  if (!event || event.deletedAt || (tenant && tenant.id !== event.organizationId)) return unavailable()
   const form = event.registrationForms.find(item => item.token === token && item.enabled) || null
   if (!form && (!event.publicRegistrationEnabled || event.publicRegistrationToken !== token)) return unavailable()
+  const closureReason = eventRegistrationClosureReason(event)
+  if (closureReason) return unavailable(closureReason)
   return { event, form }
 }
 
@@ -50,7 +53,9 @@ export async function submitPublicEventRegistration(http: H3Event, token: string
   try { return await db.transaction(async tx => {
     const [locked] = await tx.select().from(tables.campEvents).where(eq(tables.campEvents.id, event.id)).for('update')
     const selectedForm = locked?.registrationForms.find(item => item.token === token && item.enabled) || null
-    if (!locked || (!selectedForm && (!locked.publicRegistrationEnabled || locked.publicRegistrationToken !== token)) || locked.status !== 'open' || locked.registrationDeadline < today()) return unavailable()
+    if (!locked || locked.deletedAt || (!selectedForm && (!locked.publicRegistrationEnabled || locked.publicRegistrationToken !== token))) return unavailable()
+    const closureReason = eventRegistrationClosureReason(locked)
+    if (closureReason) return unavailable(closureReason)
     const [prior] = await tx.select().from(tables.eventRegistrationRequests).where(and(eq(tables.eventRegistrationRequests.eventId, locked.id), eq(tables.eventRegistrationRequests.requestKey, body.requestKey)))
     if (prior) return { reference: prior.reference, status: prior.status, printToken: prior.printToken, physicalCopyInstructions: prior.physicalCopyRequired ? prior.physicalCopyInstructions : '' }
     if (selectedForm && body.formSignature !== formSignature(selectedForm)) throw createError({ statusCode: 409, statusMessage: 'This form fee or inclusions changed. Reload the page and review the updated price before submitting.' })
@@ -110,5 +115,5 @@ export async function submitPublicEventRegistration(http: H3Event, token: string
       physicalCopyRequired: Boolean(locked.formSettings.requirePhysicalCopy), physicalCopyInstructions: locked.formSettings.physicalCopyInstructions || '',
     }).returning()
     return { reference: saved!.reference, status: saved!.status, quote: eventCharge(attendees, prices).total, printToken: saved!.printToken, physicalCopyInstructions: saved!.physicalCopyRequired ? saved!.physicalCopyInstructions : '' }
-  }) } catch (error) { await Promise.all(savedPhotoPaths.map(path => unlink(join(process.cwd(), 'public', path)).catch(() => {}))); throw error }
+  }) } catch (error) { await Promise.all(savedPhotoPaths.map(path => unlink(join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', path)).catch(() => {}))); throw error }
 }

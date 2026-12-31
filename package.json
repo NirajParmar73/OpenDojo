@@ -5,6 +5,9 @@
   "scripts": {
     "build": "nuxt build",
     "dev": "nuxt dev",
+    "demo:setup": "bun --no-env-file run scripts/demo.ts setup",
+    "demo:dev": "bun --no-env-file run scripts/demo.ts dev",
+    "demo:seed": "bun --no-env-file run scripts/demo.ts seed",
     "preview": "nuxt preview",
     "test": "node --test tests/*.test.mjs",
     "postinstall": "nuxt prepare",

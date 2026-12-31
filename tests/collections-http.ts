@@ -115,8 +115,11 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     const addedCampFee = await request(`/api/students/${studentId}/event-bookings/${booking.id}/fees`, json('POST', { type: 'equipment', label: 'Camp equipment', amount: 500, version: booking.version, sourceCollectionId: receipt.id, reason: 'Add camp equipment' }), managerCookie)
     assert.equal(addedCampFee.status, 200, await addedCampFee.clone().text())
     const campPayment = await request(`/api/students/${studentId}/collections`, json('POST', { requestKey: randomUUID(), receivedOn: today, method: 'bank_transfer', lines: [{ bookingId: booking.id, amount: 2500 }] }), managerCookie)
-    assert.equal(campPayment.status, 200, await campPayment.clone().text())
-    const campReceipt = await campPayment.json() as any
+    assert.equal(campPayment.status, 409, 'Regular receipts reject new event payments')
+    // Seed a historical camp-only collection to verify old PDF/refund links survive.
+    const { collectStudentFees } = await import('../server/utils/student-collections')
+    const legacyActor = { organizationId, userId: managerId, studentId: null, student: null, dojoIds: [student!.dojoId!], managedDojoIds: [student!.dojoId!], portal: false, manager: true, nodeIds: [], nodes: [], locations: [], label: 'Historical receipt fixture' }
+    const campReceipt = await collectStudentFees(legacyActor, studentId, { requestKey: randomUUID(), receivedOn: today, method: 'bank_transfer', lines: [{ bookingId: booking.id, amount: 2500 }] })
     await expectPdf(`/api/fee-collections/${campReceipt.id}/receipt`, managerCookie)
     const eventDetail = await (await request(`/api/events/${camp.id}`, {}, managerCookie)).json() as any
     assert.equal(eventDetail.bookings[0]!.balance.outstanding, 3000)
@@ -192,13 +195,12 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       { assignmentId: monthly.id, billingPeriod: today.slice(0, 7), amount: 1000 },
       { newCharge: { key: randomUUID(), type: 'uniform', label: 'One-save uniform' }, amount: 700 },
       { newCharge: { key: randomUUID(), type: 'equipment', label: 'One-save equipment' }, amount: 300 },
-      { bookingId: activeBooking.id, amount: 400 },
       { gradingAttemptId: simpleAttempt!.id, amount: 900 },
     ] }
     const oneSave = await request(`/api/students/${studentId}/collections`, json('POST', oneSaveBody), managerCookie)
     assert.equal(oneSave.status, 200, await oneSave.clone().text())
     const oneReceipt = await oneSave.json() as any
-    assert.equal(oneReceipt.amount, 3300)
+    assert.equal(oneReceipt.amount, 2900)
     assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeSimple.charges + 2)
     assert.equal((await db.select().from(tables.payments)).length, beforeSimple.payments + 4)
     const repeated = await request(`/api/students/${studentId}/collections`, json('POST', oneSaveBody), managerCookie)
@@ -214,7 +216,7 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
     assert.equal((await db.query.gradingExamAttempts.findFirst({ where: eq(tables.gradingExamAttempts.id, simpleAttempt!.id) }))!.paymentStatus, 'pending')
     assert.equal((await request(`/api/grading-exams/${simpleExam!.id}/attempts/${simpleAttempt!.id}`, json('DELETE', {}), managerCookie)).status, 409)
     const beforeBadDraft = (await db.select().from(tables.studentFeeCharges)).length
-    const badDraft = await request(`/api/students/${studentId}/collections`, json('POST', { ...oneSaveBody, requestKey: randomUUID(), lines: [{ newCharge: { key: randomUUID(), type: 'uniform', label: 'Failed draft' }, amount: 500 }, { bookingId: 999999, amount: 100 }] }), managerCookie)
+    const badDraft = await request(`/api/students/${studentId}/collections`, json('POST', { ...oneSaveBody, requestKey: randomUUID(), lines: [{ newCharge: { key: randomUUID(), type: 'uniform', label: 'Failed draft' }, amount: 500 }, { chargeId: 999999, amount: 100 }] }), managerCookie)
     assert.equal(badDraft.status, 404)
     assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBadDraft)
     await expectPdf(`/api/students/${studentId}/fee-report`, managerCookie)
@@ -245,27 +247,18 @@ export async function runCollectionHttpChecks(databaseUrl: string, organizationI
       const browserReceipts = await checkReceiptBrowser(base, stateCookie, browserStudent!.id, async () => {
         assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges)
         assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts)
-      }, guestBooking!.reference, 'Browser camp fee', reviewBooking!.reference)
-      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, reviewBooking!.id) }))!.studentId, browserStudent!.id)
+      }, 'Browser camp fee')
+      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, reviewBooking!.id) }))!.studentId, null)
       const browserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.receiptId) })
-      assert.equal(browserReceipt!.amount, 2350)
-      assert.equal(browserReceipt!.allocations.length, 3)
+      assert.equal(browserReceipt!.amount, 1850)
+      assert.equal(browserReceipt!.allocations.length, 2)
       assert.equal((await db.select().from(tables.feeCollections)).length, beforeBrowser.receipts + 1, 'Edit saves keep the original receipt count')
       assert.equal((await db.select().from(tables.studentFeeCharges)).length, beforeBrowser.charges + 1)
       await expectPdf(`/api/fee-collections/${browserReceipts.receiptId}/receipt`, stateCookie)
-      assert.ok(browserReceipts.campReceiptId)
-      const campBrowserReceipt = await db.query.feeCollections.findFirst({ where: eq(tables.feeCollections.id, browserReceipts.campReceiptId) })
-      assert.equal(campBrowserReceipt!.id, browserReceipt!.id)
-      assert.equal(campBrowserReceipt!.receiptNumber, browserReceipt!.receiptNumber)
-      assert.equal(campBrowserReceipt!.amount, 2350)
-      assert.equal(campBrowserReceipt!.allocations.length, 3)
-      assert.equal(campBrowserReceipt!.allocations.find(line => line.bookingId)?.bookingId, guestBooking!.id)
-      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.studentId, browserStudent!.id)
-      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.status, 'confirmed')
+      assert.equal((await db.query.eventBookings.findFirst({ where: eq(tables.eventBookings.id, guestBooking!.id) }))!.studentId, null, 'Regular receipts do not link event guests')
       const campBrowserDetail = await (await request(`/api/events/${browserCamp.id}`, {}, stateCookie)).json() as any
-      assert.equal(campBrowserDetail.finances.collected, 500)
-      assert.equal(campBrowserDetail.bookings[0].balance.outstanding, 9500)
-      await expectPdf(`/api/fee-collections/${browserReceipts.campReceiptId}/receipt`, stateCookie)
+      assert.equal(campBrowserDetail.finances.collected, 0, 'Regular fees do not collect camp payments')
+
     }
   } catch (error) {
     writeFileSync('.cache/receipt-http-server-failure.log', logs)

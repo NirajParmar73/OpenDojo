@@ -12,7 +12,7 @@ import { formPrices } from './event-registration-forms'
 
 async function logoImage(logo: string | null) {
   if (!logo || !/^\/uploads\/logos\/[a-f0-9-]+\.(png|jpe?g|gif|webp|svg)$/i.test(logo)) return null
-  try { return await sharp(await readFile(join(process.cwd(), 'public', logo)), { limitInputPixels: 4_000_000 }).resize({ width: 256, height: 256, fit: 'inside', withoutEnlargement: true }).png().toBuffer() } catch { return null }
+  try { return await sharp(await readFile(join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', logo)), { limitInputPixels: 4_000_000 }).resize({ width: 256, height: 256, fit: 'inside', withoutEnlargement: true }).png().toBuffer() } catch { return null }
 }
 function readableAccent(color: string) {
   if (!/^#[0-9a-f]{6}$/i.test(color)) return '#0f766e'

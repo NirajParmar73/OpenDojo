@@ -14,7 +14,9 @@ const { createBrandedPdf, pdfColors, loadPdfImage } = await import(`data:text/ja
 
 function pages(buffer) {
   const streams = []
-  for (const match of buffer.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+  // PDFKit writes LF delimiters. An optional CR before the closing LF would
+  // randomly consume a compressed payload's final 0x0d byte and break inflation.
+  for (const match of buffer.toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\nendstream/g)) {
     let content
     try { content = inflateSync(Buffer.from(match[1], 'latin1')).toString('latin1') } catch { continue }
     if (!content.includes('BT')) continue

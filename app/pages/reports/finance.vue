@@ -1,6 +1,6 @@
 <template>
   <div class="mx-auto max-w-6xl">
-    <section class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div><p class="text-sm font-semibold text-primary">INSIGHTS</p><h2 class="mt-1 text-2xl font-semibold">Revenue & expense report</h2><p class="mt-2 text-sm text-slate-500">Collections, paid operating expenses, and net revenue for your selected territory.</p></div><UButton icon="i-lucide-download" variant="soft" :disabled="!overview" @click="downloadCsv">Export CSV</UButton></section>
+    <section class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end"><div><p class="text-sm font-semibold text-primary">INSIGHTS</p><h2 class="mt-1 text-2xl font-semibold">Revenue & expense report</h2><p class="mt-2 text-sm text-slate-500">Regular fee collections, paid operating expenses, and net revenue for your selected territory. Event and camp finances have their own reports.</p></div><UButton icon="i-lucide-download" variant="soft" :disabled="!overview" @click="downloadCsv">Export CSV</UButton></section>
     <div class="mt-6 grid gap-4 sm:grid-cols-2"><ReportScopeFilter v-model:dojo-id="selectedDojoId" /><UFormField label="Program"><USelect v-model="selectedProgramId" :items="programOptions" placeholder="All programs" /></UFormField></div>
     <div v-if="pending" class="mt-6 grid gap-4 sm:grid-cols-3"><USkeleton v-for="index in 3" :key="index" class="h-28" /></div>
     <UAlert v-else-if="error" class="mt-6" color="error" title="Could not load financial report" :description="error.message" />

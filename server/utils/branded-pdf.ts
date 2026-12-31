@@ -24,7 +24,7 @@ type Stat = { label: string, value: string | number, background?: string, color?
 
 export async function loadPdfImage(filename: string | null | undefined) {
   if (!filename) return undefined
-  const root = path.resolve(process.cwd(), 'public')
+  const root = path.resolve(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public')
   const resolved = path.resolve(root, filename.replace(/^[/\\]+/, ''))
   if (!resolved.startsWith(`${root}${path.sep}`)) return undefined
   try {

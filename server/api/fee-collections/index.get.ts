@@ -13,6 +13,8 @@ export default defineEventHandler(async event => {
   ])
   return collections.map(({ allocations, ...receipt }) => {
     const refundedAmount = allocations.reduce((sum, line) => sum + (line.paymentId ? paymentRefunds.filter(refund => refund.paymentId === line.paymentId).reduce((total, refund) => total + refund.amount, 0) : line.ledgerId ? eventRefunds.filter(refund => refund.sourceId === line.ledgerId).reduce((total, refund) => total + refund.amount, 0) : 0), 0)
-    return { ...receipt, feeLabels: allocations.map(line => line.label), refundedAmount, refundableAmount: Math.max(0, receipt.amount - refundedAmount) }
+    const hasRegularFees = allocations.some(line => line.paymentId)
+    const hasEventFees = allocations.some(line => line.ledgerId || line.bookingId)
+    return { ...receipt, financeScope: hasRegularFees ? hasEventFees ? 'historical_combined' : 'regular' : 'event', feeLabels: allocations.map(line => line.label), refundedAmount, refundableAmount: Math.max(0, receipt.amount - refundedAmount) }
   })
 })

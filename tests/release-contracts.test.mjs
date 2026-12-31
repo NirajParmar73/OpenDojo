@@ -98,7 +98,7 @@ test('sessions are persistent and host-only', async () => {
   const config = await read('nuxt.config.ts')
   const environment = await read('.env.example')
   const renewal = await read('server/utils/session-renewal.ts')
-  assert.match(config, /name: process\.env\.NODE_ENV === 'production' \? '__Host-opendojos-session'/)
+  assert.match(config, /name: process\.env\.OPENDOJO_ENV === 'demo' \? 'opendojos-demo-session' : process\.env\.NODE_ENV === 'production' \? '__Host-opendojos-session'/)
   assert.match(config, /maxAge: 60 \* 60 \* 24 \* 365/)
   assert.match(config, /httpOnly: true/)
   assert.match(config, /sameSite: 'lax'/)
@@ -249,7 +249,7 @@ test('refunds preserve original payments and flow through balances and reports',
 test('finance managers receive scoped receipt and refund access', async () => {
   const layout = await read('app/layouts/default.vue')
   const permissions = await read('server/utils/permissions.ts')
-  assert.match(layout, /\{ label: 'Receipts', to: '\/receipts'/)
+  assert.match(layout, /\{ label: 'Regular fee receipts', to: '\/receipts'/)
   assert.match(permissions, /financeManagerRoles/)
   assert.match(permissions, /isDojoWithinHierarchyNode\(organizationId, dojoId, assignment\.scopeId\)/)
 })

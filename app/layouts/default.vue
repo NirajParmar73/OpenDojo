@@ -178,10 +178,11 @@ const allNavigation = [
   {
     label: 'Finance',
     items: [
-      { label: 'Finance overview', to: '/finance', icon: 'i-lucide-chart-no-axes-combined' },
-      { label: 'Payments', to: '/fees', icon: 'i-lucide-circle-dollar-sign' },
-      { label: 'Receipts', to: '/receipts', icon: 'i-lucide-receipt-text' },
-      { label: 'Expenses', to: '/finance/expenses', icon: 'i-lucide-receipt-indian-rupee' },
+      { label: 'Event & camp finance', to: '/event-finance', icon: 'i-lucide-tent-tree' },
+      { label: 'Regular fee finance', to: '/finance', icon: 'i-lucide-chart-no-axes-combined' },
+      { label: 'Regular fee payments', to: '/fees', icon: 'i-lucide-circle-dollar-sign' },
+      { label: 'Regular fee receipts', to: '/receipts', icon: 'i-lucide-receipt-text' },
+      { label: 'Operating expenses', to: '/finance/expenses', icon: 'i-lucide-receipt-indian-rupee' },
     ],
   },
   {
@@ -260,7 +261,8 @@ const pageMeta: Record<string, { title: string, section: string }> = {
   '/settings/finance/fee-plans': { title: 'Fee plans', section: 'Finance' },
   '/fees': { title: 'Record payment', section: 'Finance' },
   '/receipts': { title: 'Recent receipts', section: 'Finance' },
-  '/finance': { title: 'Collections overview', section: 'Finance' },
+  '/finance': { title: 'Regular fee finance', section: 'Finance' },
+  '/event-finance': { title: 'Event & camp finance', section: 'Finance' },
   '/finance/pending-fees': { title: 'Pending fees', section: 'Finance' },
   '/finance/expenses': { title: 'Expenses', section: 'Finance' },
   '/settings/hierarchy/nodes': { title: 'Location groups', section: 'Organization' },

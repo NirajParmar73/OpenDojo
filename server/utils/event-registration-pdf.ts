@@ -9,7 +9,7 @@ import { formatAmount } from './currency'
 
 async function image(path: string | null, folder: 'logos' | 'event-photos') {
   if (!path || !new RegExp(`^/uploads/${folder}/[a-f0-9-]+\\.(?:png|jpe?g|gif|webp|svg)$`, 'i').test(path)) return null
-  try { return await sharp(await readFile(join(process.cwd(), 'public', path)), { limitInputPixels: 16_000_000 }).resize({ width: 400, height: 400, fit: 'inside', withoutEnlargement: true }).png().toBuffer() } catch { return null }
+  try { return await sharp(await readFile(join(process.env.OPENDOJO_PUBLIC_DIR || process.cwd() + '/public', path)), { limitInputPixels: 16_000_000 }).resize({ width: 400, height: 400, fit: 'inside', withoutEnlargement: true }).png().toBuffer() } catch { return null }
 }
 
 export async function eventRegistrationPdf(printToken: string) {

@@ -3,10 +3,13 @@ const appVersion = process.env.NUXT_PUBLIC_APP_VERSION || new Date().toISOString
 
 export default defineNuxtConfig({
   buildDir: process.env.NUXT_BUILD_DIR || '.nuxt',
+  // Static assets are served before upload routes, so the demo needs its own
+  // public directory as well as its own upload storage.
+  dir: { public: process.env.OPENDOJO_PUBLIC_DIR || 'public' },
   modules: ['@nuxt/eslint', '@nuxt/ui', 'nuxt-auth-utils'],
 
   devtools: {
-    enabled: process.env.NODE_ENV !== 'production'
+    enabled: process.env.NODE_ENV !== 'production' && process.env.OPENDOJO_ENV !== 'demo'
   },
 
   css: ['~/assets/css/main.css'],
@@ -62,6 +65,7 @@ export default defineNuxtConfig({
       webPushSubject: process.env.NUXT_WEB_PUSH_SUBJECT || '',
       notificationCronSecret: process.env.NUXT_NOTIFICATION_CRON_SECRET || '',
       public: {
+      appEnvironment: process.env.OPENDOJO_ENV === 'demo' ? 'demo' : 'production',
       appUrl: process.env.NUXT_PUBLIC_APP_URL || '',
       tenantBaseDomain: process.env.NUXT_PUBLIC_TENANT_BASE_DOMAIN || process.env.NUXT_TENANT_BASE_DOMAIN || '',
       legalEntityName: process.env.NUXT_PUBLIC_LEGAL_ENTITY_NAME || 'OpenDojos',
@@ -77,7 +81,7 @@ export default defineNuxtConfig({
       // Host-only cookies keep platform, staff, and student sessions isolated.
       // The production __Host- prefix also prevents a subdomain from replacing
       // another application's session cookie.
-      name: process.env.NODE_ENV === 'production' ? '__Host-opendojos-session' : 'opendojos-session',
+      name: process.env.OPENDOJO_ENV === 'demo' ? 'opendojos-demo-session' : process.env.NODE_ENV === 'production' ? '__Host-opendojos-session' : 'opendojos-session',
       maxAge: 60 * 60 * 24 * 365,
       cookie: {
         secure: process.env.NODE_ENV === 'production',

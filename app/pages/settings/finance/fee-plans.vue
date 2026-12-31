@@ -2,6 +2,7 @@
   <div>
     <h2 class="text-xl font-semibold mb-1">Fee Plans</h2>
     <p class="mb-4 text-sm text-slate-500 dark:text-slate-400">Give each plan a distinct name. The billing interval explains how often its amount is charged.</p>
+    <p class="mb-4 text-sm text-slate-500">For camp pricing, create fee packages inside the event. <NuxtLink to="/event-finance" class="font-medium text-primary underline">Open event &amp; camp finance</NuxtLink>.</p>
 
     <UCard class="mb-6">
       <form @submit.prevent="createFeePlan">
@@ -24,7 +25,7 @@
             :required="!canCreateOrganizationWide"
           />
           </UFormField>
-          <UFormField label="Fee category"><USelect v-model="newPlan.category" :items="feeCategoryOptions" /></UFormField>
+          <UFormField label="Fee category"><USelect v-model="newPlan.category" :items="feeCategoryOptions.filter(item => item.value !== 'camp')" /></UFormField>
           <UFormField label="Description"><UInput v-model="newPlan.description" placeholder="Optional details" /></UFormField>
           <UButton type="submit" :loading="creating">Add Fee Plan</UButton>
         </div>

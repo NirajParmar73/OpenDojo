@@ -20,7 +20,7 @@
       <StudentFeeCollection :student-id="Number(studentId)" class="mb-6" @saved="loadData" />
       <UCard class="mb-6">
         <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-          <div><h2 class="text-lg font-semibold">Shareable fee statement</h2><p class="mt-1 text-sm text-slate-500">Download a payment statement for a selected period to share with the student.</p></div>
+          <div><h2 class="text-lg font-semibold">Regular fee statement</h2><p class="mt-1 text-sm text-slate-500">Download regular fee payments and balances for a selected period. Event and camp statements are available in event finance.</p></div>
           <div class="grid gap-3 sm:grid-cols-3"><UFormField label="Statement from"><UInput v-model="reportFrom" type="date" /></UFormField><UFormField label="Statement to"><UInput v-model="reportTo" type="date" /></UFormField><div class="self-end"><UButton color="primary" icon="i-lucide-eye" :loading="downloadingReport" @click="downloadFeeReport">Preview PDF</UButton></div></div>
         </div>
       </UCard>
@@ -211,7 +211,7 @@ watch(selectedDojoId, () => { selectedStudentId.value = undefined })
 const feePlanOptions = computed(() =>
   feePlans.value
     .filter(plan => !plan.dojoId || plan.dojoId === student.value?.dojoId)
-    .filter(plan => !!plan.isActive)
+    .filter(plan => !!plan.isActive && plan.category !== 'camp')
     .map(plan => ({ ...plan, frequency: feeFrequencyLabel(plan.frequency) }))
     .map(plan => ({ label: `${plan.name} · ${plan.frequency} (${formatCurrency(plan.amount)})`, value: plan.id }))
 )
